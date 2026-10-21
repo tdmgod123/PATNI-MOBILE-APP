@@ -1,0 +1,391 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>PATNI MOBILE ZONE — Complete database SQL</title><style>body{font:18px/1.6 system-ui;background:#101c30;color:#e8effa;max-width:1050px;padding:32px 22px;margin:auto}a{color:#85c7ff}section{background:#192940;padding:24px;margin:22px 0;border-radius:14px}pre{background:#0b1423;padding:20px;overflow:auto;max-height:65vh;font:15px/1.6 monospace;tab-size:2}button{font:inherit;background:#c9e4ff;color:#102038;border:0;border-radius:7px;padding:7px 12px;cursor:pointer}summary{cursor:pointer}code{color:#bfe0ff}</style><h1>PATNI MOBILE ZONE</h1><h2>Complete database setup SQL</h2><p>These are the full migration scripts. In your new Supabase project's <strong>SQL Editor</strong>, run all of script 1, wait for Success, then run all of script 2 in a new query. Then run script 3 for email-code login/owner startup and script 4 for safe-update compatibility. Register the owner with the owner-setup SQL supplied privately if not already done.</p><p>Run each migration once. If any query fails, stop and save the error. Do not delete tables or rerun successful migrations. These scripts do not insert demo transactions or erase existing records.</p><section><h2>1. 001_core.sql</h2><p><a href="001_core.sql.txt">Open complete SQL as text</a> · <a href="001_core.sql" download>Download SQL file</a> · <button data-copy="sql1">Copy complete SQL</button></p><details><summary>Show complete SQL (23,748 bytes)</summary><pre id="sql1">-- PATNI MOBILE ZONE. All values are PKR, exact decimal arithmetic.
+create table public.owner_config(id boolean primary key default true check(id), email text not null, owner_id uuid unique, business_name text not null default &#x27;PATNI MOBILE ZONE&#x27;, timezone text not null default &#x27;Asia/Karachi&#x27; check(timezone=&#x27;Asia/Karachi&#x27;), opening time not null default &#x27;12:00&#x27;, closing time not null default &#x27;01:00&#x27;);
+insert into public.owner_config(email) values (&#x27;CHANGE_ME@example.invalid&#x27;);
+create function public.is_owner() returns boolean language sql stable security definer set search_path=public as $$select exists(select 1 from owner_config c join auth.users u on u.id=auth.uid() where lower(u.email)=lower(c.email) and u.email_confirmed_at is not null and u.raw_app_meta_data-&gt;&gt;&#x27;provider&#x27;=&#x27;google&#x27; and (c.owner_id is null or c.owner_id=u.id))$$;
+create function public.require_owner() returns void language plpgsql security definer set search_path=public as $$begin if not public.is_owner() then raise exception &#x27;Only the authorized Google owner may access business records&#x27;; end if; end$$;
+create function public.valid_imei(v text) returns boolean immutable language plpgsql as $$declare s int:=0; n int; i int; begin if v !~ &#x27;^[0-9]{15}$&#x27; then return false; end if; for i in 1..15 loop n:=substr(v,i,1)::int; if i%2=0 then n:=n*2; end if; s:=s+n/10+n%10; end loop; return s%10=0; end$$;
+create function public.business_date_at(v timestamptz) returns date stable language sql as $$select case when (v at time zone &#x27;Asia/Karachi&#x27;)::time&lt;&#x27;01:00&#x27; then (v at time zone &#x27;Asia/Karachi&#x27;)::date-1 else (v at time zone &#x27;Asia/Karachi&#x27;)::date end$$;
+create table public.events(id uuid primary key, seq bigint generated always as identity unique, kind text not null, business_date date not null, occurred_at timestamptz not null, recorded_at timestamptz not null default now(), payload jsonb not null, actor uuid, reversed_by uuid references public.events(id));
+create table public.handsets(imei text primary key check(public.valid_imei(imei)), brand text not null check(length(trim(brand))&gt;0), model text not null check(length(trim(model))&gt;0), storage text not null, color text, stock_type text not null check(stock_type in (&#x27;BOX PACK&#x27;,&#x27;USED&#x27;,&#x27;ACCESSORY&#x27;)), cost numeric(16,2) not null check(cost&gt;0), status text not null check(status in (&#x27;AVAILABLE&#x27;,&#x27;PENDING&#x27;,&#x27;SOLD&#x27;,&#x27;REVERSED&#x27;)), supplier text, condition text, notes text, purchase_ref text, acquired_event uuid not null unique references public.events, sold_event uuid references public.events, pending_party text);
+create table public.obligations(id uuid primary key references public.events, direction text not null check(direction in (&#x27;RECEIVABLE&#x27;,&#x27;PAYABLE&#x27;)), party text not null check(length(trim(party))&gt;0), title text not null, amount numeric(16,2) not null check(amount&gt;0), settled numeric(16,2) not null default 0 check(settled&gt;=0 and settled&lt;=amount), due_date date, phone text, notes text);
+create table public.movements(id bigint generated always as identity primary key,event_id uuid not null references public.events, account text not null check(account in (&#x27;Cash&#x27;,&#x27;Bank&#x27;,&#x27;Easypaisa&#x27;,&#x27;JazzCash&#x27;,&#x27;Other&#x27;)), amount numeric(16,2) not null check(amount&lt;&gt;0), party text, title text not null, unique(event_id,account));
+create table public.journal(id bigint generated always as identity primary key,event_id uuid not null references public.events, account text not null, amount numeric(16,2) not null check(amount&lt;&gt;0));
+create table public.tac_cache(tac text primary key check(tac~&#x27;^[0-9]{8}$&#x27;),brand text not null,model text not null,provider text not null,updated_at timestamptz not null default now());
+create table public.daily_closings(business_date date primary key, closed_at timestamptz not null default now(), actual_cash numeric(16,2), summary jsonb not null);
+create table public.backup_runs(id bigint generated always as identity primary key,created_at timestamptz not null default now(), drive_file_id text, checksum text, status text not null);
+create index events_date_idx on public.events(business_date,seq);
+create index handsets_search_idx on public.handsets(brand,model,storage,status);
+create index journal_event_idx on public.journal(event_id);
+create index movements_event_idx on public.movements(event_id);
+-- Internal helpers have no client grants.
+create function public._journal(e uuid,a text,n numeric) returns void language plpgsql set search_path=public as $$begin if n&lt;&gt;0 then insert into journal(event_id,account,amount) values(e,a,n); end if; end$$;
+create function public._obligation(e uuid,d text,p jsonb,n numeric) returns void language plpgsql set search_path=public as $$begin if n&gt;0 then insert into obligations(id,direction,party,title,amount,due_date,phone,notes) values(e,d,p-&gt;&gt;&#x27;party&#x27;,coalesce(p-&gt;&gt;&#x27;title&#x27;,&#x27;Outstanding &#x27;||d),n,nullif(p-&gt;&gt;&#x27;due_date&#x27;,&#x27;&#x27;)::date,p-&gt;&gt;&#x27;phone&#x27;,p-&gt;&gt;&#x27;notes&#x27;); end if; end$$;
+create function public._payments(e uuid,p jsonb,sign int) returns numeric language plpgsql set search_path=public as $$declare x jsonb; n numeric; total numeric:=0; begin for x in select value from jsonb_array_elements(coalesce(p-&gt;&#x27;payments&#x27;,&#x27;[]&#x27;)) loop n:=(x-&gt;&gt;&#x27;amount&#x27;)::numeric; if n::text in (&#x27;NaN&#x27;,&#x27;Infinity&#x27;,&#x27;-Infinity&#x27;) or n&lt;=0 or n&lt;&gt;round(n,2) then raise exception &#x27;Payment must be a positive amount with at most two decimals&#x27;; end if; insert into movements(event_id,account,amount,party,title) values(e,x-&gt;&gt;&#x27;account&#x27;,n*sign,p-&gt;&gt;&#x27;party&#x27;,coalesce(p-&gt;&gt;&#x27;title&#x27;,p-&gt;&gt;&#x27;kind&#x27;)); perform _journal(e,&#x27;Wallet:&#x27;||(x-&gt;&gt;&#x27;account&#x27;),n*sign); total:=total+n; end loop; return total; end$$;
+create function public._post(p jsonb,e uuid,t timestamptz,restoring boolean default false) returns uuid language plpgsql security definer set search_path=public as $$
+declare k text:=p-&gt;&gt;&#x27;kind&#x27;; d date; h handsets%rowtype; o obligations%rowtype; prev events%rowtype; n numeric:=coalesce((p-&gt;&gt;&#x27;amount&#x27;)::numeric,(p-&gt;&gt;&#x27;cost&#x27;)::numeric,0); paid numeric:=0; target uuid; item record; bal numeric;
+begin
+ perform pg_advisory_xact_lock(739241); -- serialize writes, restore, backup, and closing for a one-owner shop
+ if p-&gt;&gt;&#x27;kind&#x27;&lt;&gt;&#x27;stock&#x27; and p ? &#x27;cost&#x27; then raise exception &#x27;Cost is only accepted for stock acquisition&#x27;; end if; if exists(select 1 from events where id=e) then if (select payload from events where id=e)&lt;&gt;p then raise exception &#x27;Retry key was already used for different data&#x27;; end if; return e; end if;
+ if t&gt;now()+interval &#x27;5 minutes&#x27; and not restoring then raise exception &#x27;Future transaction time is not allowed&#x27;; end if;
+ d:=coalesce(nullif(p-&gt;&gt;&#x27;business_date&#x27;,&#x27;&#x27;)::date,public.business_date_at(t));
+ if not restoring and d&gt;(now() at time zone &#x27;Asia/Karachi&#x27;)::date then raise exception &#x27;Future business dates are not allowed&#x27;; end if; if not restoring and ((t at time zone &#x27;Asia/Karachi&#x27;)::time between &#x27;01:00&#x27; and &#x27;11:59:59.999999&#x27; or d&lt;&gt;public.business_date_at(t)) and coalesce((p-&gt;&gt;&#x27;date_confirmed&#x27;)::boolean,false)=false then raise exception &#x27;Confirm the business date: shop is closed or date was changed&#x27;; end if;
+ if exists(select 1 from daily_closings where business_date=d) then raise exception &#x27;Business day is closed. Reopen with an audit reason before posting&#x27;; end if;
+ if k in (&#x27;pending&#x27;,&#x27;restock&#x27;) and jsonb_array_length(coalesce(p-&gt;&#x27;payments&#x27;,&#x27;[]&#x27;))&gt;0 then raise exception &#x27;Pending/restock cannot include payments&#x27;; end if; if k=&#x27;balance&#x27; and coalesce((p-&gt;&gt;&#x27;move_money&#x27;)::boolean,false)=false and jsonb_array_length(coalesce(p-&gt;&#x27;payments&#x27;,&#x27;[]&#x27;))&gt;0 then raise exception &#x27;Opening balances cannot contain payments; select actual money movement&#x27;; end if; if n::text in (&#x27;NaN&#x27;,&#x27;Infinity&#x27;,&#x27;-Infinity&#x27;) or n&lt;0 or n&lt;&gt;round(n,2) then raise exception &#x27;Invalid amount&#x27;; end if;
+ insert into events(id,kind,business_date,occurred_at,payload,actor) values(e,k,d,t,p,auth.uid());
+ if k=&#x27;stock&#x27; then
+  if n&lt;=0 or n&lt;&gt;(p-&gt;&gt;&#x27;cost&#x27;)::numeric then raise exception &#x27;Purchase cost must be positive and match the recorded acquisition&#x27;; end if; if length(trim(coalesce(p-&gt;&gt;&#x27;storage&#x27;,&#x27;&#x27;)))=0 then raise exception &#x27;Storage is required&#x27;; end if;
+  insert into handsets(imei,brand,model,storage,color,stock_type,cost,status,supplier,condition,notes,purchase_ref,acquired_event) values(p-&gt;&gt;&#x27;imei&#x27;,trim(p-&gt;&gt;&#x27;brand&#x27;),trim(p-&gt;&gt;&#x27;model&#x27;),p-&gt;&gt;&#x27;storage&#x27;,p-&gt;&gt;&#x27;color&#x27;,p-&gt;&gt;&#x27;stock_type&#x27;,n,&#x27;AVAILABLE&#x27;,p-&gt;&gt;&#x27;party&#x27;,p-&gt;&gt;&#x27;condition&#x27;,p-&gt;&gt;&#x27;notes&#x27;,p-&gt;&gt;&#x27;purchase_ref&#x27;,e);
+  perform _journal(e,&#x27;Inventory&#x27;,n); paid:=_payments(e,p,-1); if paid&gt;n then raise exception &#x27;Payment exceeds purchase value&#x27;; end if;
+  if coalesce((p-&gt;&gt;&#x27;on_credit&#x27;)::boolean,false) then perform _obligation(e,&#x27;PAYABLE&#x27;,p,n-paid); perform _journal(e,&#x27;Payable&#x27;,-(n-paid)); else perform _journal(e,&#x27;Opening equity / unallocated acquisition&#x27;,-(n-paid)); end if;
+ elsif k=&#x27;sale&#x27; then
+  select * into strict h from handsets where imei=p-&gt;&gt;&#x27;imei&#x27; for update;
+  if h.status not in (&#x27;AVAILABLE&#x27;,&#x27;PENDING&#x27;) then raise exception &#x27;Handset is not available for sale&#x27;; end if;
+  if n&lt;=0 then raise exception &#x27;Sale amount must be positive&#x27;; end if;
+  paid:=_payments(e,p,1); if paid&gt;n then raise exception &#x27;Payment exceeds sale amount&#x27;; end if;
+  perform _journal(e,&#x27;Revenue&#x27;,-n); perform _journal(e,&#x27;Cost of goods sold&#x27;,h.cost); perform _journal(e,&#x27;Inventory&#x27;,-h.cost); perform _journal(e,&#x27;Receivable&#x27;,n-paid); perform _obligation(e,&#x27;RECEIVABLE&#x27;,p,n-paid);
+  update handsets set status=&#x27;SOLD&#x27;,sold_event=e,pending_party=null where imei=h.imei;
+ elsif k in (&#x27;pending&#x27;,&#x27;restock&#x27;) then
+  select * into strict h from handsets where imei=p-&gt;&gt;&#x27;imei&#x27; for update;
+  if k=&#x27;pending&#x27; and h.status=&#x27;AVAILABLE&#x27; and length(trim(coalesce(p-&gt;&gt;&#x27;party&#x27;,&#x27;&#x27;)))&gt;0 then update handsets set status=&#x27;PENDING&#x27;,pending_party=p-&gt;&gt;&#x27;party&#x27; where imei=h.imei;
+  elsif k=&#x27;restock&#x27; and h.status=&#x27;PENDING&#x27; then update handsets set status=&#x27;AVAILABLE&#x27;,pending_party=null where imei=h.imei;
+  else raise exception &#x27;Invalid pending/restock transition or missing party&#x27;; end if;
+ elsif k=&#x27;expense&#x27; then
+  if n&lt;=0 then raise exception &#x27;Expense must be positive&#x27;; end if;
+  paid:=_payments(e,p,-1); if paid&gt;n then raise exception &#x27;Payment exceeds expense&#x27;; end if;
+  perform _journal(e,&#x27;Operating expenses&#x27;,n); perform _journal(e,&#x27;Payable&#x27;,-(n-paid)); perform _obligation(e,&#x27;PAYABLE&#x27;,p,n-paid);
+ elsif k=&#x27;balance&#x27; then
+  if n&lt;=0 then raise exception &#x27;Balance must be positive&#x27;; end if;
+  perform _obligation(e,p-&gt;&gt;&#x27;direction&#x27;,p,n);
+  if p-&gt;&gt;&#x27;direction&#x27;=&#x27;RECEIVABLE&#x27; then perform _journal(e,&#x27;Receivable&#x27;,n); if coalesce((p-&gt;&gt;&#x27;move_money&#x27;)::boolean,false) then paid:=_payments(e,p,-1); if paid&lt;&gt;n then raise exception &#x27;Advance payment must equal balance&#x27;; end if; else perform _journal(e,&#x27;Opening equity&#x27;,-n); end if;
+  else perform _journal(e,&#x27;Payable&#x27;,-n); if coalesce((p-&gt;&gt;&#x27;move_money&#x27;)::boolean,false) then paid:=_payments(e,p,1); if paid&lt;&gt;n then raise exception &#x27;Loan receipt must equal balance&#x27;; end if; else perform _journal(e,&#x27;Opening equity&#x27;,n); end if; end if;
+ elsif k=&#x27;settle&#x27; then
+  target:=(p-&gt;&gt;&#x27;balance_id&#x27;)::uuid; select * into strict o from obligations where id=target for update;
+  if exists(select 1 from events where id=target and reversed_by is not null) then raise exception &#x27;Balance was reversed&#x27;; end if;
+  p:=jsonb_set(p,&#x27;{party}&#x27;,to_jsonb(o.party)); paid:=_payments(e,p,case when o.direction=&#x27;RECEIVABLE&#x27; then 1 else -1 end);
+  if paid&lt;=0 or paid&gt;o.amount-o.settled then raise exception &#x27;Payment exceeds outstanding balance or is zero&#x27;; end if;
+  update obligations set settled=settled+paid where id=target; perform _journal(e,case when o.direction=&#x27;RECEIVABLE&#x27; then &#x27;Receivable&#x27; else &#x27;Payable&#x27; end,case when o.direction=&#x27;RECEIVABLE&#x27; then -paid else paid end);
+ elsif k=&#x27;transfer&#x27; then
+  if n&lt;=0 or p-&gt;&gt;&#x27;from_account&#x27;=p-&gt;&gt;&#x27;to_account&#x27; then raise exception &#x27;Choose different accounts and a positive amount&#x27;; end if;
+  paid:=_payments(e,jsonb_build_object(&#x27;title&#x27;,p-&gt;&gt;&#x27;title&#x27;,&#x27;payments&#x27;,jsonb_build_array(jsonb_build_object(&#x27;account&#x27;,p-&gt;&gt;&#x27;from_account&#x27;,&#x27;amount&#x27;,n))),-1);
+  paid:=_payments(e,jsonb_build_object(&#x27;title&#x27;,p-&gt;&gt;&#x27;title&#x27;,&#x27;payments&#x27;,jsonb_build_array(jsonb_build_object(&#x27;account&#x27;,p-&gt;&gt;&#x27;to_account&#x27;,&#x27;amount&#x27;,n))),1);
+ elsif k=&#x27;opening&#x27; then
+  if n&lt;=0 then raise exception &#x27;Opening balance must be positive&#x27;; end if;
+  paid:=_payments(e,p,1); if paid&lt;&gt;n then raise exception &#x27;Opening amount mismatch&#x27;; end if; perform _journal(e,&#x27;Opening equity&#x27;,-n);
+ elsif k=&#x27;reverse&#x27; then
+  if length(trim(coalesce(p-&gt;&gt;&#x27;reason&#x27;,&#x27;&#x27;)))&lt;5 then raise exception &#x27;Enter a reversal reason (at least 5 characters)&#x27;; end if;
+  target:=(p-&gt;&gt;&#x27;event_id&#x27;)::uuid; select * into strict prev from events where id=target for update;
+  if prev.reversed_by is not null or prev.kind in (&#x27;reverse&#x27;,&#x27;pending&#x27;,&#x27;restock&#x27;) then raise exception &#x27;Cannot reverse this event; use restock for pending phones&#x27;; end if;
+  if exists(select 1 from obligations where id=target and settled&gt;0) then raise exception &#x27;Reverse related payments first&#x27;; end if;
+  if prev.kind=&#x27;stock&#x27; then select * into strict h from handsets where acquired_event=target for update; if h.status&lt;&gt;&#x27;AVAILABLE&#x27; then raise exception &#x27;Restock or reverse sale first&#x27;; end if; update handsets set status=&#x27;REVERSED&#x27; where imei=h.imei;
+  elsif prev.kind=&#x27;sale&#x27; then update handsets set status=&#x27;AVAILABLE&#x27;,sold_event=null,pending_party=null where sold_event=target;
+  elsif prev.kind=&#x27;settle&#x27; then select sum(abs(amount)) into bal from movements where event_id=target; update obligations set settled=settled-bal where id=(prev.payload-&gt;&gt;&#x27;balance_id&#x27;)::uuid;
+  end if;
+  update obligations set settled=amount where id=target;
+  insert into journal(event_id,account,amount) select e,account,-amount from journal where event_id=target;
+  insert into movements(event_id,account,amount,party,title) select e,account,-amount,party,&#x27;Reversal: &#x27;||title from movements where event_id=target;
+  update events set reversed_by=e where id=target;
+ else raise exception &#x27;Unsupported event type: %&#x27;,k;
+ end if;
+ if (select coalesce(sum(amount),0) from journal where event_id=e)&lt;&gt;0 then raise exception &#x27;Unbalanced accounting transaction&#x27;; end if;
+ return e;
+end$$;
+create function public.post_event(p jsonb,request_id uuid) returns uuid language plpgsql security definer set search_path=public as $$begin perform require_owner(); return _post(p,request_id,now(),false); end$$;
+-- Snapshot is a single consistent database statement, not paginated independent snapshots.
+create function public.snapshot() returns jsonb language plpgsql security definer set search_path=public as $$begin perform require_owner(); return jsonb_build_object(&#x27;version&#x27;,1,&#x27;exported_at&#x27;,now(),&#x27;events&#x27;,(select coalesce(jsonb_agg(e order by seq),&#x27;[]&#x27;) from events e),&#x27;handsets&#x27;,(select coalesce(jsonb_agg(h),&#x27;[]&#x27;) from handsets h),&#x27;obligations&#x27;,(select coalesce(jsonb_agg(o),&#x27;[]&#x27;) from obligations o),&#x27;movements&#x27;,(select coalesce(jsonb_agg(m order by id),&#x27;[]&#x27;) from movements m),&#x27;journal&#x27;,(select coalesce(jsonb_agg(j),&#x27;[]&#x27;) from journal j),&#x27;closings&#x27;,(select coalesce(jsonb_agg(c),&#x27;[]&#x27;) from daily_closings c),&#x27;closing_audit&#x27;,(select coalesce(jsonb_agg(a order by id),&#x27;[]&#x27;) from closing_audit a),&#x27;tac_cache&#x27;,(select coalesce(jsonb_agg(t),&#x27;[]&#x27;) from tac_cache t),&#x27;backup_status&#x27;,(select to_jsonb(b) from backup_runs b order by id desc limit 1),&#x27;tac_mappings&#x27;,(select count(*) from tac_cache),&#x27;settings&#x27;,(select to_jsonb(c)-&#x27;owner_id&#x27; from owner_config c)); end$$;
+create function public.day_summary(d date) returns jsonb language sql stable security definer set search_path=public as $$select jsonb_build_object(&#x27;sales&#x27;,coalesce((select -sum(j.amount) from journal j join events e on e.id=j.event_id where e.business_date=d and j.account=&#x27;Revenue&#x27;),0),&#x27;cost&#x27;,coalesce((select sum(j.amount) from journal j join events e on e.id=j.event_id where e.business_date=d and j.account=&#x27;Cost of goods sold&#x27;),0),&#x27;expenses&#x27;,coalesce((select sum(j.amount) from journal j join events e on e.id=j.event_id where e.business_date=d and j.account=&#x27;Operating expenses&#x27;),0),&#x27;opening_cash&#x27;,coalesce((select sum(m.amount) from movements m join events e on e.id=m.event_id where e.business_date&lt;d and m.account=&#x27;Cash&#x27;),0),&#x27;cash_in&#x27;,coalesce((select sum(m.amount) from movements m join events e on e.id=m.event_id where e.business_date=d and m.account=&#x27;Cash&#x27; and m.amount&gt;0),0),&#x27;cash_out&#x27;,coalesce((select -sum(m.amount) from movements m join events e on e.id=m.event_id where e.business_date=d and m.account=&#x27;Cash&#x27; and m.amount&lt;0),0))$$;
+create function public.close_day(d date,actual numeric default null) returns jsonb language plpgsql security definer set search_path=public as $$declare s jsonb;begin perform require_owner(); perform pg_advisory_xact_lock(739241); if d is null or (actual is not null and (actual&lt;0 or actual&lt;&gt;round(actual,2) or actual::text in (&#x27;NaN&#x27;,&#x27;Infinity&#x27;,&#x27;-Infinity&#x27;))) then raise exception &#x27;Invalid date or physical cash count&#x27;; end if; if now()&lt;(((d+1)::timestamp+interval &#x27;1 hour&#x27;) at time zone &#x27;Asia/Karachi&#x27;) then raise exception &#x27;Close this business day after 01:00&#x27;; end if; if exists(select 1 from daily_closings where business_date=d) then return (select summary from daily_closings where business_date=d); end if; s:=day_summary(d); insert into daily_closings(business_date,actual_cash,summary) values(d,actual,s); return s; end$$;
+create table public.closing_audit(id bigint generated always as identity primary key,business_date date not null,action text not null,reason text,previous_summary jsonb,previous_actual_cash numeric(16,2),at timestamptz default now(),actor uuid);
+create function public.reopen_day(d date,reason text) returns void language plpgsql security definer set search_path=public as $$begin perform require_owner(); perform pg_advisory_xact_lock(739241); if length(trim(reason))&lt;5 then raise exception &#x27;Reopening requires a reason&#x27;; end if; if not exists(select 1 from daily_closings where business_date=d) then raise exception &#x27;No saved closing for this date&#x27;; end if; insert into closing_audit(business_date,action,reason,previous_summary,previous_actual_cash,actor) select d,&#x27;REOPEN&#x27;,reason,summary,actual_cash,auth.uid() from daily_closings where business_date=d; delete from daily_closings where business_date=d; end$$;
+create function public.restore_backup(b jsonb) returns integer language plpgsql security definer set search_path=public as $$declare x jsonb; n int:=0;begin perform require_owner(); perform pg_advisory_xact_lock(739241); if exists(select 1 from events) then raise exception &#x27;Restore requires an empty database. Existing newer records are never overwritten&#x27;; end if; if b-&gt;&gt;&#x27;version&#x27; is distinct from &#x27;1&#x27; or jsonb_typeof(b-&gt;&#x27;events&#x27;) is distinct from &#x27;array&#x27; then raise exception &#x27;Invalid backup format&#x27;; end if; for x in select value from jsonb_array_elements(b-&gt;&#x27;events&#x27;) order by (value-&gt;&gt;&#x27;seq&#x27;)::bigint loop perform _post(x-&gt;&#x27;payload&#x27;,(x-&gt;&gt;&#x27;id&#x27;)::uuid,(x-&gt;&gt;&#x27;occurred_at&#x27;)::timestamptz,true); n:=n+1; end loop; for x in select value from jsonb_array_elements(coalesce(b-&gt;&#x27;closings&#x27;,&#x27;[]&#x27;)) loop insert into daily_closings(business_date,actual_cash,summary) values((x-&gt;&gt;&#x27;business_date&#x27;)::date,(x-&gt;&gt;&#x27;actual_cash&#x27;)::numeric,day_summary((x-&gt;&gt;&#x27;business_date&#x27;)::date)); end loop; for x in select value from jsonb_array_elements(coalesce(b-&gt;&#x27;closing_audit&#x27;,&#x27;[]&#x27;)) loop insert into closing_audit(business_date,action,reason,previous_summary,previous_actual_cash,at,actor) values((x-&gt;&gt;&#x27;business_date&#x27;)::date,x-&gt;&gt;&#x27;action&#x27;,x-&gt;&gt;&#x27;reason&#x27;,x-&gt;&#x27;previous_summary&#x27;,(x-&gt;&gt;&#x27;previous_actual_cash&#x27;)::numeric,(x-&gt;&gt;&#x27;at&#x27;)::timestamptz,(x-&gt;&gt;&#x27;actor&#x27;)::uuid); end loop; for x in select value from jsonb_array_elements(coalesce(b-&gt;&#x27;tac_cache&#x27;,&#x27;[]&#x27;)) loop insert into tac_cache(tac,brand,model,provider,updated_at) values(x-&gt;&gt;&#x27;tac&#x27;,x-&gt;&gt;&#x27;brand&#x27;,x-&gt;&gt;&#x27;model&#x27;,x-&gt;&gt;&#x27;provider&#x27;,(x-&gt;&gt;&#x27;updated_at&#x27;)::timestamptz) on conflict(tac) do nothing; end loop; return n; end$$;
+-- Service-role-only scheduled catchup and backups. Cannot be called by browser clients.
+create function public.scheduled_close() returns integer language plpgsql security definer set search_path=public as $$declare d date;n int:=0;begin perform pg_advisory_xact_lock(739241); for d in select distinct business_date from events where now()&gt;=(((business_date+1)::timestamp+interval &#x27;1 hour&#x27;) at time zone &#x27;Asia/Karachi&#x27;) loop insert into daily_closings(business_date,summary) values(d,day_summary(d)) on conflict do nothing; if found then n:=n+1; end if; end loop; return n; end$$;
+create function public.service_backup() returns jsonb language sql security definer set search_path=public as $$select jsonb_build_object(&#x27;version&#x27;,1,&#x27;exported_at&#x27;,now(),&#x27;events&#x27;,(select coalesce(jsonb_agg(e order by seq),&#x27;[]&#x27;) from events e),&#x27;closings&#x27;,(select coalesce(jsonb_agg(c),&#x27;[]&#x27;) from daily_closings c),&#x27;closing_audit&#x27;,(select coalesce(jsonb_agg(a order by id),&#x27;[]&#x27;) from closing_audit a),&#x27;tac_cache&#x27;,(select coalesce(jsonb_agg(t),&#x27;[]&#x27;) from tac_cache t))$$;
+create function public.update_settings(p jsonb) returns void language plpgsql security definer set search_path=public as $$begin perform require_owner(); insert into closing_audit(business_date,action,reason,actor) select business_date_at(now()),&#x27;SETTINGS&#x27;,jsonb_build_object(&#x27;old_business_name&#x27;,business_name,&#x27;new_business_name&#x27;,p-&gt;&gt;&#x27;business_name&#x27;)::text,auth.uid() from owner_config; update owner_config set business_name=coalesce(nullif(p-&gt;&gt;&#x27;business_name&#x27;,&#x27;&#x27;),business_name); end$$;
+-- Owner email is configured by a database administrator, never by an untrusted client.
+do $$declare t text;begin foreach t in array array[&#x27;owner_config&#x27;,&#x27;events&#x27;,&#x27;handsets&#x27;,&#x27;obligations&#x27;,&#x27;movements&#x27;,&#x27;journal&#x27;,&#x27;tac_cache&#x27;,&#x27;daily_closings&#x27;,&#x27;backup_runs&#x27;,&#x27;closing_audit&#x27;] loop execute format(&#x27;alter table public.%I enable row level security&#x27;,t); execute format(&#x27;create policy owner_read on public.%I for select to authenticated using (public.is_owner())&#x27;,t); execute format(&#x27;grant select on public.%I to authenticated&#x27;,t); end loop;end$$;
+revoke execute on all functions in schema public from public,anon,authenticated;
+grant execute on function public.is_owner(),public.post_event(jsonb,uuid),public.snapshot(),public.close_day(date,numeric),public.reopen_day(date,text),public.restore_backup(jsonb),public.update_settings(jsonb) to authenticated;
+grant execute on function public.scheduled_close(),public.service_backup() to service_role;
+create table public.lookup_requests(id uuid primary key,tac text not null,created_at timestamptz not null default now(),status text not null default &#x27;STARTED&#x27;);
+alter table public.lookup_requests enable row level security;
+create policy owner_read on public.lookup_requests for select to authenticated using (public.is_owner());
+grant select on public.lookup_requests to authenticated;
+create function public.reserve_lookup(t text,daily_limit integer) returns uuid language plpgsql security definer set search_path=public as $$declare k uuid:=gen_random_uuid();begin perform pg_advisory_xact_lock(739242);if exists(select 1 from tac_cache where tac=t) then return null; end if;if daily_limit&lt;1 or (select count(*) from lookup_requests where created_at&gt;=date_trunc(&#x27;day&#x27;,now()))&gt;=daily_limit then raise exception &#x27;Configured daily lookup limit reached. Enter model manually.&#x27;; end if;if exists(select 1 from lookup_requests where tac=t and status=&#x27;STARTED&#x27; and created_at&gt;now()-interval &#x27;45 seconds&#x27;) then raise exception &#x27;This TAC is already being checked. Retry after the current lookup.&#x27;;end if;insert into lookup_requests(id,tac) values(k,t);return k;end$$;
+revoke execute on function public.reserve_lookup(text,integer) from public,anon,authenticated;
+grant execute on function public.reserve_lookup(text,integer) to service_role;
+-- Explicit grants for trusted Edge Function / scheduled-job direct operations.
+grant select,insert,update,delete on public.tac_cache,public.lookup_requests,public.backup_runs to service_role;
+grant usage,select on all sequences in schema public to service_role;
+</pre></details></section><section><h2>2. 002_production_launch.sql</h2><p><a href="002_production_launch.sql.txt">Open complete SQL as text</a> · <a href="002_production_launch.sql" download>Download SQL file</a> · <button data-copy="sql2">Copy complete SQL</button></p><details><summary>Show complete SQL (23,322 bytes)</summary><pre id="sql2">-- Apply this upgrade atomically. Existing business records are never deleted.
+begin;
+-- Upgrade only: never delete existing events or recreate a production schema.
+create table public.launch_control(id boolean primary key default true check(id), environment text not null default &#x27;PRODUCTION&#x27; check(environment in (&#x27;PRODUCTION&#x27;,&#x27;STAGING&#x27;)), trading_enabled boolean not null default false, opening_complete boolean not null default false, activated_at timestamptz);
+insert into public.launch_control(id,opening_complete) select true,exists(select 1 from events);
+create table public.launch_checks(code text primary key,label text not null,passed boolean not null default false,evidence text,verified_at timestamptz);
+insert into public.launch_checks(code,label) values
+(&#x27;google_owner&#x27;,&#x27;Real authorized Google sign-in&#x27;),(&#x27;unauthorized_denied&#x27;,&#x27;Different Google account denied&#x27;),(&#x27;persistence&#x27;,&#x27;Saved record survives refresh and Chrome restart&#x27;),(&#x27;second_device&#x27;,&#x27;Same cloud records on a second device&#x27;),(&#x27;imei_live&#x27;,&#x27;Real provider lookup and cache verified&#x27;),(&#x27;scanner_chromeos&#x27;,&#x27;Physical USB scanner verified on Chromebook&#x27;),(&#x27;accounting_suite&#x27;,&#x27;Critical transactions and accounting verified in staging&#x27;),(&#x27;exports&#x27;,&#x27;Detailed Excel and PDF exports verified&#x27;),(&#x27;backup_restore&#x27;,&#x27;Real backup restored and reconciled in staging&#x27;),(&#x27;scheduled_backup&#x27;,&#x27;Scheduled closing and off-site backup delivery verified&#x27;);
+create table public.launch_audit(id bigint generated always as identity primary key,at timestamptz not null default now(),action text not null,details jsonb not null);
+create table public.opening_runs(id uuid primary key,payload jsonb not null,recorded_at timestamptz not null default now(),actor uuid);
+alter table public.movements add column opening boolean not null default false;
+do $$declare t text;begin foreach t in array array[&#x27;launch_control&#x27;,&#x27;launch_checks&#x27;,&#x27;launch_audit&#x27;,&#x27;opening_runs&#x27;] loop execute format(&#x27;alter table public.%I enable row level security&#x27;,t);execute format(&#x27;create policy owner_read on public.%I for select to authenticated using (public.is_owner())&#x27;,t);execute format(&#x27;grant select on public.%I to authenticated&#x27;,t);end loop;end$$;
+create or replace function public._post(p jsonb,e uuid,t timestamptz,restoring boolean default false) returns uuid language plpgsql security definer set search_path=public as $$
+declare k text:=p-&gt;&gt;&#x27;kind&#x27;; d date; h handsets%rowtype; o obligations%rowtype; prev events%rowtype; n numeric:=coalesce((p-&gt;&gt;&#x27;amount&#x27;)::numeric,(p-&gt;&gt;&#x27;cost&#x27;)::numeric,0); paid numeric:=0; target uuid; item record; bal numeric;
+begin
+ perform pg_advisory_xact_lock(739241); -- serialize writes, restore, backup, and closing for a one-owner shop
+ if p-&gt;&gt;&#x27;kind&#x27; not in (&#x27;stock&#x27;,&#x27;opening_stock&#x27;) and p ? &#x27;cost&#x27; then raise exception &#x27;Cost is only accepted for stock acquisition&#x27;; end if; if exists(select 1 from events where id=e) then if (select payload from events where id=e)&lt;&gt;p then raise exception &#x27;Retry key was already used for different data&#x27;; end if; return e; end if;
+ if t&gt;now()+interval &#x27;5 minutes&#x27; and not restoring then raise exception &#x27;Future transaction time is not allowed&#x27;; end if;
+ d:=coalesce(nullif(p-&gt;&gt;&#x27;business_date&#x27;,&#x27;&#x27;)::date,public.business_date_at(t));
+ if not restoring and d&gt;(now() at time zone &#x27;Asia/Karachi&#x27;)::date then raise exception &#x27;Future business dates are not allowed&#x27;; end if; if not restoring and ((t at time zone &#x27;Asia/Karachi&#x27;)::time between &#x27;01:00&#x27; and &#x27;11:59:59.999999&#x27; or d&lt;&gt;public.business_date_at(t)) and coalesce((p-&gt;&gt;&#x27;date_confirmed&#x27;)::boolean,false)=false then raise exception &#x27;Confirm the business date: shop is closed or date was changed&#x27;; end if;
+ if exists(select 1 from daily_closings where business_date=d) then raise exception &#x27;Business day is closed. Reopen with an audit reason before posting&#x27;; end if;
+ if k in (&#x27;pending&#x27;,&#x27;restock&#x27;) and jsonb_array_length(coalesce(p-&gt;&#x27;payments&#x27;,&#x27;[]&#x27;))&gt;0 then raise exception &#x27;Pending/restock cannot include payments&#x27;; end if; if k=&#x27;balance&#x27; and coalesce((p-&gt;&gt;&#x27;move_money&#x27;)::boolean,false)=false and jsonb_array_length(coalesce(p-&gt;&#x27;payments&#x27;,&#x27;[]&#x27;))&gt;0 then raise exception &#x27;Opening balances cannot contain payments; select actual money movement&#x27;; end if; if n::text in (&#x27;NaN&#x27;,&#x27;Infinity&#x27;,&#x27;-Infinity&#x27;) or n&lt;0 or n&lt;&gt;round(n,2) then raise exception &#x27;Invalid amount&#x27;; end if;
+ insert into events(id,kind,business_date,occurred_at,payload,actor) values(e,k,d,t,p,auth.uid());
+ if k in (&#x27;stock&#x27;,&#x27;opening_stock&#x27;) then
+  if n&lt;=0 or n&lt;&gt;(p-&gt;&gt;&#x27;cost&#x27;)::numeric then raise exception &#x27;Purchase cost must be positive and match the recorded acquisition&#x27;; end if; if length(trim(coalesce(p-&gt;&gt;&#x27;storage&#x27;,&#x27;&#x27;)))=0 then raise exception &#x27;Storage is required&#x27;; end if;
+  insert into handsets(imei,brand,model,storage,color,stock_type,cost,status,supplier,condition,notes,purchase_ref,acquired_event) values(p-&gt;&gt;&#x27;imei&#x27;,trim(p-&gt;&gt;&#x27;brand&#x27;),trim(p-&gt;&gt;&#x27;model&#x27;),p-&gt;&gt;&#x27;storage&#x27;,p-&gt;&gt;&#x27;color&#x27;,p-&gt;&gt;&#x27;stock_type&#x27;,n,&#x27;AVAILABLE&#x27;,p-&gt;&gt;&#x27;party&#x27;,p-&gt;&gt;&#x27;condition&#x27;,p-&gt;&gt;&#x27;notes&#x27;,p-&gt;&gt;&#x27;purchase_ref&#x27;,e);
+  if k=&#x27;opening_stock&#x27; and (coalesce((p-&gt;&gt;&#x27;on_credit&#x27;)::boolean,false) or jsonb_array_length(coalesce(p-&gt;&#x27;payments&#x27;,&#x27;[]&#x27;))&gt;0) then raise exception &#x27;Opening stock must not contain purchase payments or supplier credit&#x27;; end if; perform _journal(e,&#x27;Inventory&#x27;,n); paid:=_payments(e,p,-1); if paid&gt;n then raise exception &#x27;Payment exceeds purchase value&#x27;; end if;
+  if coalesce((p-&gt;&gt;&#x27;on_credit&#x27;)::boolean,false) then perform _obligation(e,&#x27;PAYABLE&#x27;,p,n-paid); perform _journal(e,&#x27;Payable&#x27;,-(n-paid)); else perform _journal(e,&#x27;Opening equity / unallocated acquisition&#x27;,-(n-paid)); end if;
+ elsif k=&#x27;sale&#x27; then
+  select * into strict h from handsets where imei=p-&gt;&gt;&#x27;imei&#x27; for update;
+  if h.status not in (&#x27;AVAILABLE&#x27;,&#x27;PENDING&#x27;) then raise exception &#x27;Handset is not available for sale&#x27;; end if;
+  if n&lt;=0 then raise exception &#x27;Sale amount must be positive&#x27;; end if;
+  paid:=_payments(e,p,1); if paid&gt;n then raise exception &#x27;Payment exceeds sale amount&#x27;; end if;
+  perform _journal(e,&#x27;Revenue&#x27;,-n); perform _journal(e,&#x27;Cost of goods sold&#x27;,h.cost); perform _journal(e,&#x27;Inventory&#x27;,-h.cost); perform _journal(e,&#x27;Receivable&#x27;,n-paid); perform _obligation(e,&#x27;RECEIVABLE&#x27;,p,n-paid);
+  update handsets set status=&#x27;SOLD&#x27;,sold_event=e,pending_party=null where imei=h.imei;
+ elsif k in (&#x27;pending&#x27;,&#x27;restock&#x27;) then
+  select * into strict h from handsets where imei=p-&gt;&gt;&#x27;imei&#x27; for update;
+  if k=&#x27;pending&#x27; and h.status=&#x27;AVAILABLE&#x27; and length(trim(coalesce(p-&gt;&gt;&#x27;party&#x27;,&#x27;&#x27;)))&gt;0 then update handsets set status=&#x27;PENDING&#x27;,pending_party=p-&gt;&gt;&#x27;party&#x27; where imei=h.imei;
+  elsif k=&#x27;restock&#x27; and h.status=&#x27;PENDING&#x27; then update handsets set status=&#x27;AVAILABLE&#x27;,pending_party=null where imei=h.imei;
+  else raise exception &#x27;Invalid pending/restock transition or missing party&#x27;; end if;
+ elsif k=&#x27;item_purchase&#x27; then
+  if (p-&gt;&gt;&#x27;quantity&#x27;)::numeric is null or (p-&gt;&gt;&#x27;quantity&#x27;)::numeric&lt;=0 or (p-&gt;&gt;&#x27;quantity&#x27;)::numeric&lt;&gt;trunc((p-&gt;&gt;&#x27;quantity&#x27;)::numeric) or (p-&gt;&gt;&#x27;unit_cost&#x27;)::numeric&lt;=0 or (p-&gt;&gt;&#x27;unit_cost&#x27;)::numeric&lt;&gt;round((p-&gt;&gt;&#x27;unit_cost&#x27;)::numeric,2) or n&lt;&gt;((p-&gt;&gt;&#x27;quantity&#x27;)::numeric*(p-&gt;&gt;&#x27;unit_cost&#x27;)::numeric) then raise exception &#x27;Enter a positive whole quantity, valid unit cost and matching total&#x27;;end if;
+  insert into resale_items(id,title,quantity,unit_cost,total_cost) values(e,p-&gt;&gt;&#x27;title&#x27;,(p-&gt;&gt;&#x27;quantity&#x27;)::int,(p-&gt;&gt;&#x27;unit_cost&#x27;)::numeric,n);
+  perform _journal(e,&#x27;Other resale inventory&#x27;,n);paid:=_payments(e,p,-1);if paid&gt;n then raise exception &#x27;Payment exceeds item purchase&#x27;;end if;
+  if coalesce((p-&gt;&gt;&#x27;on_credit&#x27;)::boolean,false) then perform _obligation(e,&#x27;PAYABLE&#x27;,p,n-paid);perform _journal(e,&#x27;Payable&#x27;,-(n-paid));else perform _journal(e,&#x27;Opening equity / unallocated acquisition&#x27;,-(n-paid));end if;
+ elsif k=&#x27;expense&#x27; then
+  if n&lt;=0 then raise exception &#x27;Expense must be positive&#x27;; end if;
+  paid:=_payments(e,p,-1); if paid&gt;n then raise exception &#x27;Payment exceeds expense&#x27;; end if;
+  perform _journal(e,&#x27;Operating expenses&#x27;,n); perform _journal(e,&#x27;Payable&#x27;,-(n-paid)); perform _obligation(e,&#x27;PAYABLE&#x27;,p,n-paid);
+ elsif k in (&#x27;balance&#x27;,&#x27;opening_balance&#x27;) then
+  if n&lt;=0 then raise exception &#x27;Balance must be positive&#x27;; end if; if k=&#x27;opening_balance&#x27; and (coalesce((p-&gt;&gt;&#x27;move_money&#x27;)::boolean,false) or jsonb_array_length(coalesce(p-&gt;&#x27;payments&#x27;,&#x27;[]&#x27;))&gt;0) then raise exception &#x27;Opening debt cannot move money&#x27;; end if;
+  perform _obligation(e,p-&gt;&gt;&#x27;direction&#x27;,p,n);
+  if p-&gt;&gt;&#x27;direction&#x27;=&#x27;RECEIVABLE&#x27; then perform _journal(e,&#x27;Receivable&#x27;,n); if coalesce((p-&gt;&gt;&#x27;move_money&#x27;)::boolean,false) then paid:=_payments(e,p,-1); if paid&lt;&gt;n then raise exception &#x27;Advance payment must equal balance&#x27;; end if; else perform _journal(e,&#x27;Opening equity&#x27;,-n); end if;
+  else perform _journal(e,&#x27;Payable&#x27;,-n); if coalesce((p-&gt;&gt;&#x27;move_money&#x27;)::boolean,false) then paid:=_payments(e,p,1); if paid&lt;&gt;n then raise exception &#x27;Loan receipt must equal balance&#x27;; end if; else perform _journal(e,&#x27;Opening equity&#x27;,n); end if; end if;
+ elsif k=&#x27;settle&#x27; then
+  target:=(p-&gt;&gt;&#x27;balance_id&#x27;)::uuid; select * into strict o from obligations where id=target for update;
+  if exists(select 1 from events where id=target and reversed_by is not null) then raise exception &#x27;Balance was reversed&#x27;; end if;
+  p:=jsonb_set(p,&#x27;{party}&#x27;,to_jsonb(o.party)); paid:=_payments(e,p,case when o.direction=&#x27;RECEIVABLE&#x27; then 1 else -1 end);
+  if paid&lt;=0 or paid&gt;o.amount-o.settled then raise exception &#x27;Payment exceeds outstanding balance or is zero&#x27;; end if;
+  update obligations set settled=settled+paid where id=target; perform _journal(e,case when o.direction=&#x27;RECEIVABLE&#x27; then &#x27;Receivable&#x27; else &#x27;Payable&#x27; end,case when o.direction=&#x27;RECEIVABLE&#x27; then -paid else paid end);
+ elsif k=&#x27;transfer&#x27; then
+  if n&lt;=0 or p-&gt;&gt;&#x27;from_account&#x27;=p-&gt;&gt;&#x27;to_account&#x27; then raise exception &#x27;Choose different accounts and a positive amount&#x27;; end if;
+  paid:=_payments(e,jsonb_build_object(&#x27;title&#x27;,p-&gt;&gt;&#x27;title&#x27;,&#x27;payments&#x27;,jsonb_build_array(jsonb_build_object(&#x27;account&#x27;,p-&gt;&gt;&#x27;from_account&#x27;,&#x27;amount&#x27;,n))),-1);
+  paid:=_payments(e,jsonb_build_object(&#x27;title&#x27;,p-&gt;&gt;&#x27;title&#x27;,&#x27;payments&#x27;,jsonb_build_array(jsonb_build_object(&#x27;account&#x27;,p-&gt;&gt;&#x27;to_account&#x27;,&#x27;amount&#x27;,n))),1);
+ elsif k in (&#x27;opening&#x27;,&#x27;opening_wallet&#x27;) then
+  if n&lt;=0 then raise exception &#x27;Opening balance must be positive&#x27;; end if;
+  paid:=_payments(e,p,1); if paid&lt;&gt;n then raise exception &#x27;Opening amount mismatch&#x27;; end if; perform _journal(e,&#x27;Opening equity&#x27;,-n); if k=&#x27;opening_wallet&#x27; then update movements set opening=true where event_id=e; end if;
+ elsif k=&#x27;reverse&#x27; then
+  if length(trim(coalesce(p-&gt;&gt;&#x27;reason&#x27;,&#x27;&#x27;)))&lt;5 then raise exception &#x27;Enter a reversal reason (at least 5 characters)&#x27;; end if;
+  target:=(p-&gt;&gt;&#x27;event_id&#x27;)::uuid; select * into strict prev from events where id=target for update;
+  if prev.reversed_by is not null or prev.kind in (&#x27;reverse&#x27;,&#x27;pending&#x27;,&#x27;restock&#x27;) then raise exception &#x27;Cannot reverse this event; use restock for pending phones&#x27;; end if;
+  if exists(select 1 from obligations where id=target and settled&gt;0) then raise exception &#x27;Reverse related payments first&#x27;; end if;
+  if prev.kind in (&#x27;stock&#x27;,&#x27;opening_stock&#x27;) then select * into strict h from handsets where acquired_event=target for update; if h.status&lt;&gt;&#x27;AVAILABLE&#x27; then raise exception &#x27;Restock or reverse sale first&#x27;; end if; update handsets set status=&#x27;REVERSED&#x27; where imei=h.imei;
+  elsif prev.kind=&#x27;sale&#x27; then update handsets set status=&#x27;AVAILABLE&#x27;,sold_event=null,pending_party=null where sold_event=target;
+  elsif prev.kind=&#x27;item_purchase&#x27; then update resale_items set reversed=true where id=target; elsif prev.kind=&#x27;settle&#x27; then select sum(abs(amount)) into bal from movements where event_id=target; update obligations set settled=settled-bal where id=(prev.payload-&gt;&gt;&#x27;balance_id&#x27;)::uuid;
+  end if;
+  update obligations set settled=amount where id=target;
+  insert into journal(event_id,account,amount) select e,account,-amount from journal where event_id=target;
+  insert into movements(event_id,account,amount,party,title,opening) select e,account,-amount,party,&#x27;Reversal: &#x27;||title,opening from movements where event_id=target;
+  update events set reversed_by=e where id=target;
+ else raise exception &#x27;Unsupported event type: %&#x27;,k;
+ end if;
+ if (select coalesce(sum(amount),0) from journal where event_id=e)&lt;&gt;0 then raise exception &#x27;Unbalanced accounting transaction&#x27;; end if;
+ return e;
+end$$;
+
+create or replace function public.post_event(p jsonb,request_id uuid) returns uuid language plpgsql security definer set search_path=public as $$declare c launch_control%rowtype;begin
+ perform require_owner();perform pg_advisory_xact_lock(739241);select * into strict c from launch_control;
+ if c.environment=&#x27;PRODUCTION&#x27; and (not c.trading_enabled or not c.opening_complete) then raise exception &#x27;Trading is locked until live checks and opening balances are completed&#x27;;end if;
+ if p-&gt;&gt;&#x27;kind&#x27; like &#x27;opening_%&#x27; then raise exception &#x27;Use the dedicated opening-balance setup&#x27;;end if;
+ if p ? &#x27;entry_origin&#x27; then raise exception &#x27;Entry provenance is assigned by the server&#x27;;end if; return _post(p,request_id,now(),false);end$$;
+create function public.record_launch_check(check_code text,proof text,success boolean default true) returns void language plpgsql security definer set search_path=public as $$begin
+ if length(trim(coalesce(proof,&#x27;&#x27;)))&lt;15 then raise exception &#x27;Provide specific verification evidence, without secrets&#x27;;end if;
+ update launch_checks set passed=success,evidence=proof,verified_at=now() where code=check_code;if not found then raise exception &#x27;Unknown launch check&#x27;;end if;
+ insert into launch_audit(action,details) values(&#x27;CHECK&#x27;,jsonb_build_object(&#x27;code&#x27;,check_code,&#x27;passed&#x27;,success,&#x27;evidence&#x27;,proof));
+ update launch_control set trading_enabled=false where success=false;end$$;
+create function public.activate_production() returns void language plpgsql security definer set search_path=public as $$begin
+ perform pg_advisory_xact_lock(739241);
+ if exists(select 1 from launch_checks where not passed or verified_at&lt;now()-interval &#x27;30 days&#x27;) then raise exception &#x27;All real-service checks must pass before activation&#x27;;end if;
+ if not exists(select 1 from backup_runs where status=&#x27;SUCCESS&#x27; and checksum is not null and created_at&gt;now()-interval &#x27;2 days&#x27;) then raise exception &#x27;A recent verified off-site backup is required&#x27;;end if;
+ if exists(select event_id from journal group by event_id having sum(amount)&lt;&gt;0) then raise exception &#x27;Journal health check failed&#x27;;end if;
+ if not exists(select 1 from owner_config where email !~ &#x27;example[.]invalid$&#x27; and email like &#x27;%@%&#x27;) then raise exception &#x27;Configure the real owner&#x27;;end if;
+ update launch_control set trading_enabled=true,activated_at=now();insert into launch_audit(action,details) values(&#x27;ACTIVATE&#x27;,&#x27;{}&#x27;);end$$;
+create function public.post_opening_batch(p jsonb,request_id uuid) returns uuid language plpgsql security definer set search_path=public as $$declare c launch_control%rowtype;x jsonb;v jsonb;i int:=0;d date;child uuid;n numeric;begin
+ perform require_owner();perform pg_advisory_xact_lock(739241);
+ if exists(select 1 from opening_runs where id=request_id) then if (select payload from opening_runs where id=request_id)&lt;&gt;p then raise exception &#x27;Opening retry ID was used for different values&#x27;;end if;return request_id;end if;
+ select * into strict c from launch_control;if c.environment=&#x27;PRODUCTION&#x27; and not c.trading_enabled then raise exception &#x27;Opening entry is locked until critical live checks pass&#x27;;end if;
+ if c.opening_complete or exists(select 1 from events) then raise exception &#x27;Opening setup requires an empty ledger and cannot overwrite records&#x27;;end if;
+ if p-&gt;&gt;&#x27;confirmed&#x27; is distinct from &#x27;true&#x27; then raise exception &#x27;Explicitly confirm opening balances, including zero balances&#x27;;end if;
+ if (select count(*) from jsonb_array_elements(coalesce(p-&gt;&#x27;wallets&#x27;,&#x27;[]&#x27;)))&lt;&gt;(select count(distinct value-&gt;&gt;&#x27;account&#x27;) from jsonb_array_elements(coalesce(p-&gt;&#x27;wallets&#x27;,&#x27;[]&#x27;))) then raise exception &#x27;Each opening payment account must appear once&#x27;;end if; if exists(select 1 from jsonb_array_elements(coalesce(p-&gt;&#x27;wallets&#x27;,&#x27;[]&#x27;)) as wallet(value) where coalesce(wallet.value-&gt;&gt;&#x27;account&#x27;,&#x27;&#x27;) not in (&#x27;Cash&#x27;,&#x27;Bank&#x27;,&#x27;Easypaisa&#x27;,&#x27;JazzCash&#x27;,&#x27;Other&#x27;)) then raise exception &#x27;Unsupported opening payment account&#x27;;end if;d:=(p-&gt;&gt;&#x27;business_date&#x27;)::date;if d is null or d&gt;business_date_at(now()) then raise exception &#x27;Choose a valid opening business date&#x27;;end if;
+ for x in select value from jsonb_array_elements(coalesce(p-&gt;&#x27;wallets&#x27;,&#x27;[]&#x27;)) loop
+ n:=(x-&gt;&gt;&#x27;amount&#x27;)::numeric;if n is null or n::text in (&#x27;NaN&#x27;,&#x27;Infinity&#x27;,&#x27;-Infinity&#x27;) or n&lt;0 or n&lt;&gt;round(n,2) then raise exception &#x27;Opening wallet amounts must be non-negative PKR amounts&#x27;;end if;
+ if n&gt;0 then i:=i+1;child:=md5(request_id::text||&#x27;:&#x27;||i)::uuid;v:=jsonb_build_object(&#x27;kind&#x27;,&#x27;opening_wallet&#x27;,&#x27;business_date&#x27;,d,&#x27;date_confirmed&#x27;,true,&#x27;entry_origin&#x27;,&#x27;OPENING&#x27;,&#x27;title&#x27;,&#x27;Opening &#x27;||(x-&gt;&gt;&#x27;account&#x27;)||&#x27; balance&#x27;,&#x27;amount&#x27;,n,&#x27;payments&#x27;,jsonb_build_array(x));perform _post(v,child,now(),false);end if;end loop;
+ for x in select value from jsonb_array_elements(coalesce(p-&gt;&#x27;handsets&#x27;,&#x27;[]&#x27;)) loop
+ i:=i+1;child:=md5(request_id::text||&#x27;:&#x27;||i)::uuid;v:=jsonb_build_object(&#x27;kind&#x27;,&#x27;opening_stock&#x27;,&#x27;entry_origin&#x27;,&#x27;OPENING&#x27;,&#x27;business_date&#x27;,d,&#x27;date_confirmed&#x27;,true,&#x27;title&#x27;,&#x27;Opening inventory&#x27;,&#x27;imei&#x27;,x-&gt;&gt;&#x27;imei&#x27;,&#x27;brand&#x27;,x-&gt;&gt;&#x27;brand&#x27;,&#x27;model&#x27;,x-&gt;&gt;&#x27;model&#x27;,&#x27;storage&#x27;,x-&gt;&gt;&#x27;storage&#x27;,&#x27;color&#x27;,x-&gt;&gt;&#x27;color&#x27;,&#x27;cost&#x27;,x-&gt;&#x27;cost&#x27;,&#x27;stock_type&#x27;,x-&gt;&gt;&#x27;stock_type&#x27;,&#x27;notes&#x27;,x-&gt;&gt;&#x27;notes&#x27;);perform _post(v,child,now(),false);end loop;
+ for x in select value from jsonb_array_elements(coalesce(p-&gt;&#x27;balances&#x27;,&#x27;[]&#x27;)) loop
+ i:=i+1;child:=md5(request_id::text||&#x27;:&#x27;||i)::uuid;v:=jsonb_build_object(&#x27;kind&#x27;,&#x27;opening_balance&#x27;,&#x27;entry_origin&#x27;,&#x27;OPENING&#x27;,&#x27;business_date&#x27;,d,&#x27;date_confirmed&#x27;,true,&#x27;direction&#x27;,x-&gt;&gt;&#x27;direction&#x27;,&#x27;party&#x27;,x-&gt;&gt;&#x27;party&#x27;,&#x27;title&#x27;,coalesce(nullif(x-&gt;&gt;&#x27;title&#x27;,&#x27;&#x27;),&#x27;Opening balance&#x27;),&#x27;amount&#x27;,x-&gt;&#x27;amount&#x27;,&#x27;due_date&#x27;,x-&gt;&gt;&#x27;due_date&#x27;,&#x27;notes&#x27;,x-&gt;&gt;&#x27;notes&#x27;,&#x27;move_money&#x27;,false);perform _post(v,child,now(),false);end loop;
+ insert into opening_runs(id,payload,actor) values(request_id,p,auth.uid());update launch_control set opening_complete=true;
+ insert into launch_audit(action,details) values(&#x27;OPENING&#x27;,jsonb_build_object(&#x27;batch_id&#x27;,request_id,&#x27;event_count&#x27;,i));return request_id;end$$;
+alter function public.snapshot() rename to _snapshot_v1;
+create function public.snapshot() returns jsonb language plpgsql security definer set search_path=public as $$begin perform require_owner();return _snapshot_v1()||jsonb_build_object(&#x27;launch&#x27;,(select to_jsonb(c) from launch_control c),&#x27;integrations&#x27;,(select to_jsonb(i) from integration_status i),&#x27;launch_checks&#x27;,(select jsonb_agg(c order by code) from launch_checks c),&#x27;opening_runs&#x27;,(select coalesce(jsonb_agg(r),&#x27;[]&#x27;) from opening_runs r),&#x27;launch_audit&#x27;,(select coalesce(jsonb_agg(a order by id),&#x27;[]&#x27;) from launch_audit a));end$$;
+create or replace function public.day_summary(d date) returns jsonb language sql stable security definer set search_path=public as $$select jsonb_build_object(&#x27;sales&#x27;,coalesce((select -sum(j.amount) from journal j join events e on e.id=j.event_id where e.business_date=d and j.account=&#x27;Revenue&#x27;),0),&#x27;cost&#x27;,coalesce((select sum(j.amount) from journal j join events e on e.id=j.event_id where e.business_date=d and j.account=&#x27;Cost of goods sold&#x27;),0),&#x27;expenses&#x27;,coalesce((select sum(j.amount) from journal j join events e on e.id=j.event_id where e.business_date=d and j.account=&#x27;Operating expenses&#x27;),0),&#x27;opening_cash&#x27;,coalesce((select sum(m.amount) from movements m join events e on e.id=m.event_id where (e.business_date&lt;d or (m.opening and e.business_date=d)) and m.account=&#x27;Cash&#x27;),0),&#x27;cash_in&#x27;,coalesce((select sum(m.amount) from movements m join events e on e.id=m.event_id where e.business_date=d and m.account=&#x27;Cash&#x27; and m.amount&gt;0 and not m.opening),0),&#x27;cash_out&#x27;,coalesce((select -sum(m.amount) from movements m join events e on e.id=m.event_id where e.business_date=d and m.account=&#x27;Cash&#x27; and m.amount&lt;0 and not m.opening),0))$$;
+revoke execute on function public._snapshot_v1(),public.snapshot(),public.post_opening_batch(jsonb,uuid),public.record_launch_check(text,text,boolean),public.activate_production() from public,anon,authenticated;
+grant execute on function public.snapshot(),public.post_opening_batch(jsonb,uuid) to authenticated;
+grant execute on function public.record_launch_check(text,text,boolean),public.activate_production() to service_role;
+grant usage,select on all sequences in schema public to service_role;
+-- Recovery preserves opening provenance and audits, never the active launch permission.
+alter function public.service_backup() rename to _service_backup_v1;
+create function public.service_backup() returns jsonb language sql security definer set search_path=public as $$select _service_backup_v1()||jsonb_build_object(&#x27;opening_runs&#x27;,(select coalesce(jsonb_agg(r),&#x27;[]&#x27;) from opening_runs r),&#x27;launch_audit&#x27;,(select coalesce(jsonb_agg(a order by id),&#x27;[]&#x27;) from launch_audit a))$$;
+alter function public.restore_backup(jsonb) rename to _restore_backup_v1;
+create function public.restore_backup(b jsonb) returns integer language plpgsql security definer set search_path=public as $$declare n int;x jsonb;begin perform require_owner();perform pg_advisory_xact_lock(739241);if exists(select 1 from opening_runs) then raise exception &#x27;Restore requires an empty database, including opening setup&#x27;;end if;n:=_restore_backup_v1(b);
+for x in select value from jsonb_array_elements(coalesce(b-&gt;&#x27;opening_runs&#x27;,&#x27;[]&#x27;)) loop insert into opening_runs(id,payload,recorded_at,actor) values((x-&gt;&gt;&#x27;id&#x27;)::uuid,x-&gt;&#x27;payload&#x27;,(x-&gt;&gt;&#x27;recorded_at&#x27;)::timestamptz,(x-&gt;&gt;&#x27;actor&#x27;)::uuid);end loop;
+for x in select value from jsonb_array_elements(coalesce(b-&gt;&#x27;launch_audit&#x27;,&#x27;[]&#x27;)) loop insert into launch_audit(at,action,details) values((x-&gt;&gt;&#x27;at&#x27;)::timestamptz,x-&gt;&gt;&#x27;action&#x27;,x-&gt;&#x27;details&#x27;);end loop;
+update launch_control set opening_complete=exists(select 1 from events) or exists(select 1 from opening_runs),trading_enabled=false;
+insert into launch_audit(action,details) values(&#x27;RESTORE&#x27;,jsonb_build_object(&#x27;event_count&#x27;,n,&#x27;trading_enabled&#x27;,false));return n;end$$;
+revoke execute on function public._service_backup_v1(),public.service_backup(),public._restore_backup_v1(jsonb),public.restore_backup(jsonb) from public,anon,authenticated;
+grant execute on function public.service_backup() to service_role;
+grant execute on function public.restore_backup(jsonb) to authenticated;
+create table public.integration_status(id boolean primary key default true check(id),provider text not null,last_success timestamptz,remaining integer check(remaining&gt;=0));
+alter table public.integration_status enable row level security;
+create policy owner_read on public.integration_status for select to authenticated using(public.is_owner());
+grant select on public.integration_status to authenticated;
+grant select,insert,update on public.integration_status to service_role;
+
+create table public.resale_items(id uuid primary key references public.events,title text not null check(length(trim(title))&gt;0),quantity integer not null check(quantity&gt;0),unit_cost numeric(16,2) not null check(unit_cost&gt;0),total_cost numeric(16,2) not null check(total_cost=unit_cost*quantity),reversed boolean not null default false);
+alter table public.resale_items enable row level security;
+create policy owner_read on public.resale_items for select to authenticated using(public.is_owner());
+grant select on public.resale_items to authenticated;
+
+commit;
+</pre></details></section><section><h2>3. 003_owner_access.sql — email-code login and simple owner startup</h2><p>If 001 and 002 are already installed, run only this update. It preserves records and RLS. <a href="/EMAIL-LOGIN.md">Email template instructions</a>.</p><p><a href="003_owner_access.sql.txt">Open complete SQL as text</a> · <a href="003_owner_access.sql" download>Download SQL file</a> · <button data-copy="sql3">Copy complete SQL</button></p><details><summary>Show complete SQL</summary><pre id="sql3">-- Add confirmed email-code login and a simple owner-controlled startup.
+-- Apply after 001 and 002 in the Supabase SQL Editor as administrator.
+-- No business records, opening balances, RLS policies or verification results are deleted.
+begin;
+
+create or replace function public.is_owner() returns boolean
+language sql stable security definer set search_path=public as $$
+  select exists(
+    select 1 from public.owner_config c
+    join auth.users u on u.id=auth.uid()
+    where lower(u.email)=lower(c.email)
+      and u.email_confirmed_at is not null
+      and u.raw_app_meta_data-&gt;&gt;&#x27;provider&#x27; in (&#x27;google&#x27;,&#x27;email&#x27;)
+      and (c.owner_id is null or c.owner_id=u.id)
+  )
+$$;
+
+create or replace function public.require_owner() returns void
+language plpgsql security definer set search_path=public as $$
+begin
+  if not public.is_owner() then
+    raise exception &#x27;Only the authorized, verified owner may access business records&#x27;;
+  end if;
+end
+$$;
+
+alter table public.launch_control
+  add column if not exists owner_start_available boolean not null default true;
+
+create or replace function public.owner_start_shop(confirmed boolean)
+returns jsonb language plpgsql security definer set search_path=public as $$
+declare c public.launch_control%rowtype;
+begin
+  perform public.require_owner();
+  perform pg_advisory_xact_lock(739241);
+  if confirmed is distinct from true then
+    raise exception &#x27;The owner must confirm starting shop setup&#x27;;
+  end if;
+  select * into strict c from public.launch_control where id=true for update;
+  if not c.owner_start_available then
+    raise exception &#x27;Owner startup has been disabled by the project administrator&#x27;;
+  end if;
+  if exists(select event_id from public.journal group by event_id having sum(amount)&lt;&gt;0) then
+    raise exception &#x27;Accounting records need review: an unbalanced transaction was found&#x27;;
+  end if;
+  if exists(
+    select 1 from pg_class t join pg_namespace n on n.oid=t.relnamespace
+    where n.nspname=&#x27;public&#x27; and t.relkind=&#x27;r&#x27;
+      and t.relname in (&#x27;owner_config&#x27;,&#x27;events&#x27;,&#x27;handsets&#x27;,&#x27;obligations&#x27;,&#x27;movements&#x27;,
+        &#x27;journal&#x27;,&#x27;tac_cache&#x27;,&#x27;daily_closings&#x27;,&#x27;backup_runs&#x27;,&#x27;closing_audit&#x27;,
+        &#x27;lookup_requests&#x27;,&#x27;launch_control&#x27;,&#x27;launch_checks&#x27;,&#x27;launch_audit&#x27;,
+        &#x27;opening_runs&#x27;,&#x27;integration_status&#x27;,&#x27;resale_items&#x27;)
+      and not t.relrowsecurity
+  ) then
+    raise exception &#x27;Restore the owner-only database RLS policies before starting&#x27;;
+  end if;
+  if not c.trading_enabled then
+    update public.launch_control
+      set trading_enabled=true, activated_at=coalesce(activated_at,now()) where id=true;
+    insert into public.launch_audit(action,details)
+      values(&#x27;OWNER_START&#x27;,jsonb_build_object(
+        &#x27;actor&#x27;,auth.uid(),
+        &#x27;opening_required&#x27;,not c.opening_complete,
+        &#x27;verification_results_unchanged&#x27;,true,
+        &#x27;unverified_services&#x27;,(select coalesce(jsonb_agg(code order by code),&#x27;[]&#x27;::jsonb)
+          from public.launch_checks where not passed)
+      ));
+  end if;
+  return (select to_jsonb(l) from public.launch_control l where id=true);
+end
+$$;
+
+revoke execute on function public.owner_start_shop(boolean) from public,anon,authenticated;
+grant execute on function public.owner_start_shop(boolean) to authenticated;
+-- Keep 002&#x27;s accounting gate: opening balances must still be explicitly confirmed.
+-- Keep every existing RLS policy, IMEI constraint, atomic posting and restore safeguard.
+commit;
+</pre></details></section><section><h2>4. 004_safe_updates.sql — repair opening save errors</h2><p>If you see “UPDATE requires a WHERE clause”, run only this repair in SQL Editor, then Retry / confirm the same pending request. Do not re-enter the opening balances or clear browser data. <a href="/OPENING-REPAIR.md">Recovery instructions</a>.</p><p><a href="004_safe_updates.sql.txt">Open complete SQL as text</a> · <a href="004_safe_updates.sql" download>Download SQL file</a> · <button data-copy="sql4">Copy complete SQL</button></p><details><summary>Show complete repair SQL</summary><pre id="sql4">-- PATNI MOBILE ZONE — opening save / safe-update compatibility repair.
+-- Run only this file in Supabase SQL Editor after the installed schema migrations.
+-- Preserves all business data, pending request UUIDs, RLS, grants and accounting checks.
+-- Does not disable safe-update protection or mark any request successfully saved.
+-- CREATE OR REPLACE preserves existing function permissions. Safe to apply again.
+begin;
+
+-- post_opening_batch: restrict the singleton update to its existing id=true row.
+create or replace function public.post_opening_batch(p jsonb,request_id uuid) returns uuid language plpgsql security definer set search_path=public as $$declare c launch_control%rowtype;x jsonb;v jsonb;i int:=0;d date;child uuid;n numeric;begin
+ perform require_owner();perform pg_advisory_xact_lock(739241);
+ if exists(select 1 from opening_runs where id=request_id) then if (select payload from opening_runs where id=request_id)&lt;&gt;p then raise exception &#x27;Opening retry ID was used for different values&#x27;;end if;return request_id;end if;
+ select * into strict c from launch_control;if c.environment=&#x27;PRODUCTION&#x27; and not c.trading_enabled then raise exception &#x27;Opening entry is locked until critical live checks pass&#x27;;end if;
+ if c.opening_complete or exists(select 1 from events) then raise exception &#x27;Opening setup requires an empty ledger and cannot overwrite records&#x27;;end if;
+ if p-&gt;&gt;&#x27;confirmed&#x27; is distinct from &#x27;true&#x27; then raise exception &#x27;Explicitly confirm opening balances, including zero balances&#x27;;end if;
+ if (select count(*) from jsonb_array_elements(coalesce(p-&gt;&#x27;wallets&#x27;,&#x27;[]&#x27;)))&lt;&gt;(select count(distinct value-&gt;&gt;&#x27;account&#x27;) from jsonb_array_elements(coalesce(p-&gt;&#x27;wallets&#x27;,&#x27;[]&#x27;))) then raise exception &#x27;Each opening payment account must appear once&#x27;;end if; if exists(select 1 from jsonb_array_elements(coalesce(p-&gt;&#x27;wallets&#x27;,&#x27;[]&#x27;)) as wallet(value) where coalesce(wallet.value-&gt;&gt;&#x27;account&#x27;,&#x27;&#x27;) not in (&#x27;Cash&#x27;,&#x27;Bank&#x27;,&#x27;Easypaisa&#x27;,&#x27;JazzCash&#x27;,&#x27;Other&#x27;)) then raise exception &#x27;Unsupported opening payment account&#x27;;end if;d:=(p-&gt;&gt;&#x27;business_date&#x27;)::date;if d is null or d&gt;business_date_at(now()) then raise exception &#x27;Choose a valid opening business date&#x27;;end if;
+ for x in select value from jsonb_array_elements(coalesce(p-&gt;&#x27;wallets&#x27;,&#x27;[]&#x27;)) loop
+ n:=(x-&gt;&gt;&#x27;amount&#x27;)::numeric;if n is null or n::text in (&#x27;NaN&#x27;,&#x27;Infinity&#x27;,&#x27;-Infinity&#x27;) or n&lt;0 or n&lt;&gt;round(n,2) then raise exception &#x27;Opening wallet amounts must be non-negative PKR amounts&#x27;;end if;
+ if n&gt;0 then i:=i+1;child:=md5(request_id::text||&#x27;:&#x27;||i)::uuid;v:=jsonb_build_object(&#x27;kind&#x27;,&#x27;opening_wallet&#x27;,&#x27;business_date&#x27;,d,&#x27;date_confirmed&#x27;,true,&#x27;entry_origin&#x27;,&#x27;OPENING&#x27;,&#x27;title&#x27;,&#x27;Opening &#x27;||(x-&gt;&gt;&#x27;account&#x27;)||&#x27; balance&#x27;,&#x27;amount&#x27;,n,&#x27;payments&#x27;,jsonb_build_array(x));perform _post(v,child,now(),false);end if;end loop;
+ for x in select value from jsonb_array_elements(coalesce(p-&gt;&#x27;handsets&#x27;,&#x27;[]&#x27;)) loop
+ i:=i+1;child:=md5(request_id::text||&#x27;:&#x27;||i)::uuid;v:=jsonb_build_object(&#x27;kind&#x27;,&#x27;opening_stock&#x27;,&#x27;entry_origin&#x27;,&#x27;OPENING&#x27;,&#x27;business_date&#x27;,d,&#x27;date_confirmed&#x27;,true,&#x27;title&#x27;,&#x27;Opening inventory&#x27;,&#x27;imei&#x27;,x-&gt;&gt;&#x27;imei&#x27;,&#x27;brand&#x27;,x-&gt;&gt;&#x27;brand&#x27;,&#x27;model&#x27;,x-&gt;&gt;&#x27;model&#x27;,&#x27;storage&#x27;,x-&gt;&gt;&#x27;storage&#x27;,&#x27;color&#x27;,x-&gt;&gt;&#x27;color&#x27;,&#x27;cost&#x27;,x-&gt;&#x27;cost&#x27;,&#x27;stock_type&#x27;,x-&gt;&gt;&#x27;stock_type&#x27;,&#x27;notes&#x27;,x-&gt;&gt;&#x27;notes&#x27;);perform _post(v,child,now(),false);end loop;
+ for x in select value from jsonb_array_elements(coalesce(p-&gt;&#x27;balances&#x27;,&#x27;[]&#x27;)) loop
+ i:=i+1;child:=md5(request_id::text||&#x27;:&#x27;||i)::uuid;v:=jsonb_build_object(&#x27;kind&#x27;,&#x27;opening_balance&#x27;,&#x27;entry_origin&#x27;,&#x27;OPENING&#x27;,&#x27;business_date&#x27;,d,&#x27;date_confirmed&#x27;,true,&#x27;direction&#x27;,x-&gt;&gt;&#x27;direction&#x27;,&#x27;party&#x27;,x-&gt;&gt;&#x27;party&#x27;,&#x27;title&#x27;,coalesce(nullif(x-&gt;&gt;&#x27;title&#x27;,&#x27;&#x27;),&#x27;Opening balance&#x27;),&#x27;amount&#x27;,x-&gt;&#x27;amount&#x27;,&#x27;due_date&#x27;,x-&gt;&gt;&#x27;due_date&#x27;,&#x27;notes&#x27;,x-&gt;&gt;&#x27;notes&#x27;,&#x27;move_money&#x27;,false);perform _post(v,child,now(),false);end loop;
+ insert into opening_runs(id,payload,actor) values(request_id,p,auth.uid());update launch_control set opening_complete=true where id=true;
+ insert into launch_audit(action,details) values(&#x27;OPENING&#x27;,jsonb_build_object(&#x27;batch_id&#x27;,request_id,&#x27;event_count&#x27;,i));return request_id;end$$;
+
+-- update_settings: restrict the singleton update to its existing id=true row.
+create or replace function public.update_settings(p jsonb) returns void language plpgsql security definer set search_path=public as $$begin perform require_owner(); insert into closing_audit(business_date,action,reason,actor) select business_date_at(now()),&#x27;SETTINGS&#x27;,jsonb_build_object(&#x27;old_business_name&#x27;,business_name,&#x27;new_business_name&#x27;,p-&gt;&gt;&#x27;business_name&#x27;)::text,auth.uid() from owner_config; update owner_config set business_name=coalesce(nullif(p-&gt;&gt;&#x27;business_name&#x27;,&#x27;&#x27;),business_name) where id=true; end$$;
+
+-- activate_production: restrict the singleton update to its existing id=true row.
+create or replace function public.activate_production() returns void language plpgsql security definer set search_path=public as $$begin
+ perform pg_advisory_xact_lock(739241);
+ if exists(select 1 from launch_checks where not passed or verified_at&lt;now()-interval &#x27;30 days&#x27;) then raise exception &#x27;All real-service checks must pass before activation&#x27;;end if;
+ if not exists(select 1 from backup_runs where status=&#x27;SUCCESS&#x27; and checksum is not null and created_at&gt;now()-interval &#x27;2 days&#x27;) then raise exception &#x27;A recent verified off-site backup is required&#x27;;end if;
+ if exists(select event_id from journal group by event_id having sum(amount)&lt;&gt;0) then raise exception &#x27;Journal health check failed&#x27;;end if;
+ if not exists(select 1 from owner_config where email !~ &#x27;example[.]invalid$&#x27; and email like &#x27;%@%&#x27;) then raise exception &#x27;Configure the real owner&#x27;;end if;
+ update launch_control set trading_enabled=true,activated_at=now() where id=true;insert into launch_audit(action,details) values(&#x27;ACTIVATE&#x27;,&#x27;{}&#x27;);end$$;
+
+-- restore_backup: restrict the singleton update to its existing id=true row.
+create or replace function public.restore_backup(b jsonb) returns integer language plpgsql security definer set search_path=public as $$declare n int;x jsonb;begin perform require_owner();perform pg_advisory_xact_lock(739241);if exists(select 1 from opening_runs) then raise exception &#x27;Restore requires an empty database, including opening setup&#x27;;end if;n:=_restore_backup_v1(b);
+for x in select value from jsonb_array_elements(coalesce(b-&gt;&#x27;opening_runs&#x27;,&#x27;[]&#x27;)) loop insert into opening_runs(id,payload,recorded_at,actor) values((x-&gt;&gt;&#x27;id&#x27;)::uuid,x-&gt;&#x27;payload&#x27;,(x-&gt;&gt;&#x27;recorded_at&#x27;)::timestamptz,(x-&gt;&gt;&#x27;actor&#x27;)::uuid);end loop;
+for x in select value from jsonb_array_elements(coalesce(b-&gt;&#x27;launch_audit&#x27;,&#x27;[]&#x27;)) loop insert into launch_audit(at,action,details) values((x-&gt;&gt;&#x27;at&#x27;)::timestamptz,x-&gt;&gt;&#x27;action&#x27;,x-&gt;&#x27;details&#x27;);end loop;
+update launch_control set opening_complete=exists(select 1 from events) or exists(select 1 from opening_runs),trading_enabled=false where id=true;
+insert into launch_audit(action,details) values(&#x27;RESTORE&#x27;,jsonb_build_object(&#x27;event_count&#x27;,n,&#x27;trading_enabled&#x27;,false));return n;end$$;
+
+commit;
+</pre></details></section><section><h2>5. Register the owner</h2><p>The complete <code>owner-setup.sql</code> is in your private downloadable setup bundle and chat handover. Run it after both migrations succeed. The owner's Gmail is not published on this public page.</p></section><p>Google OAuth and production checks are separate setup steps. After applying 003, only the verified owner can start shop setup and confirm opening balances. Verification records remain unchanged. See <a href="/GO-LIVE.md">the activation guide</a>.</p><p><a href="/">Return to the application</a></p><script>document.querySelectorAll('[data-copy]').forEach(b=>b.addEventListener('click',async()=>{try{await navigator.clipboard.writeText(document.getElementById(b.dataset.copy).textContent);b.textContent='Copied complete SQL';}catch{b.textContent='Open text link and use Ctrl+A, Ctrl+C';}}));</script></html>

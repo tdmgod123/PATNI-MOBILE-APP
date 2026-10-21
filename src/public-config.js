@@ -1,0 +1,2 @@
+export function safePublicKey(key){if(!key||key.startsWith('sb_secret_'))return false;if(/^sb_publishable_[A-Za-z0-9_-]+$/.test(key))return true;try{const payload=JSON.parse(atob(key.split('.')[1].replace(/-/g,'+').replace(/_/g,'/')));return payload.role==='anon'}catch{return false}}
+export function safeSupabaseUrl(value){try{const url=new URL(value);return url.protocol==='https:'&&!url.username&&!url.password&&!url.search&&!url.hash&&url.pathname==='/'}catch{return false}}

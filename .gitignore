@@ -1,0 +1,9 @@
+node_modules/
+dist/
+.env
+.env.*.local
+backups/
+*.dump
+
+training-dist/
+.qa-dist/

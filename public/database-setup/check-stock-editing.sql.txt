@@ -1,0 +1,8 @@
+-- READ ONLY: run in the SAME Supabase project's SQL Editor.
+-- This does not change stock, payments, authentication, or RLS.
+select
+ to_regclass('public.stock_edit_audit') is not null as audit_table_installed,
+ to_regprocedure('public._edit_handset(uuid,jsonb,jsonb,timestamp with time zone,text)') is not null as edit_function_installed,
+ (select to_jsonb(c)->'stock_edit_available' from public.launch_control c) as editing_flag,
+ (select to_jsonb(c)->'purchase_payment_available' from public.launch_control c) as payment_flag,
+ position('stock_edit' in pg_get_functiondef('public._post(jsonb,uuid,timestamp with time zone,boolean)'::regprocedure))>0 as transaction_handler_supports_edits;

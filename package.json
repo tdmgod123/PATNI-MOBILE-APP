@@ -1,0 +1,30 @@
+{
+  "name": "patni-mobile-zone",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 0.0.0.0",
+    "build": "node scripts/package-imei-function.mjs && node scripts/package-clean-start.mjs && node scripts/package-purchase-payments.mjs && node scripts/package-fresh-start.mjs && vite build && node scripts/prepare-pwa.mjs",
+    "test": "node --test --test-isolation=none tests/*.test.js",
+    "backup": "node scripts/backup.mjs",
+    "close": "node scripts/close.mjs",
+    "dev:training": "vite --host 0.0.0.0 --mode training",
+    "build:training": "vite build --mode training --outDir training-dist",
+    "package:imei": "node scripts/package-imei-function.mjs"
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "^2.57.4",
+    "exceljs": "^4.4.0",
+    "jspdf": "^3.0.3",
+    "jspdf-autotable": "^5.0.2",
+    "lucide-react": "^0.468.0",
+    "react": "^19.1.1",
+    "react-dom": "^19.1.1"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "^0.3.10",
+    "@vitejs/plugin-react": "^5.0.3",
+    "vite": "^7.1.7"
+  }
+}

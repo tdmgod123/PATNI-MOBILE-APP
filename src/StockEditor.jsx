@@ -1,0 +1,42 @@
+import React,{useState,useEffect} from 'react';
+import {X,Save,Loader2,AlertCircle} from 'lucide-react';
+import {EDIT_FIELDS,editTarget,sameRevision} from './stock-edits';
+import {money,businessDate,closedHours,sum} from './engine';
+import {draft,rpc} from './cloud';
+import {reportData} from './reports';
+export function StockEditor({prefill,initial,state,submit,onClose,onSaved,notify,unconfirmed}){
+ const [targets,setTargets]=useState(prefill.targets),[selected,setSelected]=useState(prefill.targets.length===1?prefill.targets.map(h=>h.imei):(initial?.selected || prefill.targets.map(h=>h.imei))),
+ [values,setValues]=useState(initial?.values || Object.fromEntries(EDIT_FIELDS.map(([k])=>[k,prefill.targets.every(h=>String(h[k]??'')===String(prefill.targets[0][k]??''))?String(prefill.targets[0][k]??''):'']))),
+ [touched,setTouched]=useState((initial?.touched || []).filter(key=>!['purchase_ref','notes','color','condition'].includes(key))),[reason,setReason]=useState(initial?.reason || ''),
+ [date,setDate]=useState(initial?.date || businessDate()),[dateConfirmed,setDateConfirmed]=useState(initial?.dateConfirmed || false),
+ [busy,setBusy]=useState(false),[message,setMessage]=useState('');
+ const form={values,touched,reason,date,dateConfirmed,selected};
+ useEffect(()=>{if(unconfirmed)return;const t=setTimeout(()=>draft('put',{type:'form',module:'stock_edit',ledger_epoch:state.launch?.ledger_epoch || null,form,prefill:{targets}}).catch(e=>setMessage('Draft could not be retained: '+e.message)),300);return()=>clearTimeout(t)},[values,touched,reason,date,dateConfirmed,selected,targets,unconfirmed,state.launch?.ledger_epoch]);
+ const changes=Object.fromEntries(touched.map(k=>[k,['cost','asking_price'].includes(k)?values[k]===''?null:Number(values[k]):values[k]]));
+ const chosen=targets.filter(h=>selected.includes(h.imei));
+ const save=async e=>{e.preventDefault();if(busy||unconfirmed)return;setBusy(true);setMessage('');try{
+  if(!chosen.length || !touched.length)throw Error('Select handsets and choose at least one field to change.');
+  if(reason.trim().length<5)throw Error('Enter a reason of at least 5 characters.');
+  if(date>businessDate())throw Error('Choose today or an earlier business date.');
+  if((closedHours() || date!==businessDate())&&!dateConfirmed)throw Error('Confirm the business date before saving.');
+  if('cost' in changes && !(changes.cost>0))throw Error('Purchase cost must be positive.');
+  if('asking_price' in changes && changes.asking_price!==null && !(changes.asking_price>0))throw Error('Expected selling price must be blank or positive.');
+  const latest=await rpc('snapshot');
+  if(!latest.launch?.stock_edit_available)throw Error('Apply the combined stock and payment database update first.');
+  if(latest.launch.ledger_epoch!==state.launch?.ledger_epoch)throw Error('Shop records were reset. Reload and start a fresh edit.');
+  const fresh=targets.map(h=>latest.handsets.find(x=>x.imei===h.imei)||h);
+  if(chosen.some(h=>!sameRevision(h,latest.handsets.find(x=>x.imei===h.imei)))){setTargets(fresh);throw Error('Stock changed on another device. Current values are now shown; review and save again.');}
+  const purchases=reportData(latest,'Purchase Report','','9999-12-31').rows;
+  for(const h of chosen){
+   if(!['AVAILABLE','PENDING'].includes(h.status))throw Error('Select available or pending handsets only.');
+   const purchase=purchases.find(x=>x.id===h.acquired_event),cost='cost' in changes?changes.cost:Number(h.cost);
+   if(cost<(purchase?.paid || 0))throw Error('Cost cannot be lower than recorded payments. Correct or refund that payment first.');
+   const acquisition=latest.events.find(x=>x.id===h.acquired_event),vendor='supplier' in changes?changes.supplier:h.supplier;
+   if(acquisition && date<acquisition.business_date)throw Error('Edit date cannot precede the stock acquisition.');
+   if(acquisition?.payload.on_credit && cost>(purchase?.paid||0) && !vendor?.trim())throw Error('Enter the supplier name while a payable remains.');
+  }
+  await submit({kind:'stock_edit',targets:chosen.map(editTarget),changes,reason:reason.trim(),business_date:date,date_confirmed:dateConfirmed});
+  notify(chosen.length+' handset(s) updated. Stock count and cash payments were preserved.');(onSaved || onClose)();
+ }catch(error){setMessage(error.message)}finally{setBusy(false)}};
+ return <div className="modal-backdrop"><section className="modal transaction-modal stock-editor" role="dialog" aria-modal="true" aria-labelledby="stock-editor-title"><div className="modal-heading"><div><span className="eyebrow">AUDITED STOCK CORRECTION</span><h2 id="stock-editor-title">{targets.length===1?'Edit handset':'Edit model folder'}</h2><p>{chosen.length} selected · {prefill.targets[0]?.brand} {prefill.targets[0]?.model}</p></div><button className="icon-button" aria-label="Close stock editor" disabled={busy} onClick={onClose}><X/></button></div><form onSubmit={save}><div className="modal-body"><div className="inline-note">Purchase cost changes inventory value. Expected selling price is a suggested rate for a future sale. Payments are recorded separately.</div>{targets.length===1&&<label className="field"><span>Handset IMEI</span><input aria-label="Handset IMEI" readOnly value={targets[0].imei}/><small>IMEI identifies this phone and stays linked to its purchase and payments. A wrong IMEI needs an audited correction through History.</small></label>}{targets.length>1&&<div className="table-scroll stock-edit-selection"><table><thead><tr><th>Select</th><th>IMEI</th><th>Storage</th><th>Current cost</th><th>Current selling rate</th><th>Status</th></tr></thead><tbody>{targets.map(h=><tr key={h.imei}><td><input aria-label={'Select '+h.imei} type="checkbox" checked={selected.includes(h.imei)} disabled={busy || (!['AVAILABLE','PENDING'].includes(h.status)&&!selected.includes(h.imei))} onChange={e=>setSelected(xs=>e.target.checked?[...xs,h.imei]:xs.filter(x=>x!==h.imei))}/></td><td className="mono">{h.imei}</td><td>{h.storage}</td><td>{money(h.cost)}</td><td>{h.asking_price?money(h.asking_price):'—'}</td><td>{h.status}</td></tr>)}</tbody></table></div>}<p>Tick the fields to apply to the selected handsets. Unticked fields keep their current values.</p><fieldset disabled={busy || !!unconfirmed} className="stock-editor-fields"><div className="form-grid">{EDIT_FIELDS.filter(([key])=>!['purchase_ref','notes','color','condition'].includes(key)).map(([key,label])=><label key={key} className="field"><span><input aria-label={'Change '+label} type="checkbox" checked={touched.includes(key)} onChange={e=>setTouched(xs=>e.target.checked?[...xs,key]:xs.filter(x=>x!==key))}/> {label}</span><input aria-label={label} disabled={!touched.includes(key)} type={['cost','asking_price'].includes(key)?'number':'text'} min={['cost','asking_price'].includes(key)?'0.01':undefined} step="0.01" required={touched.includes(key)&&['brand','model','storage','cost'].includes(key)} value={values[key]} placeholder="Mixed / blank values" onChange={e=>setValues(x=>({...x,[key]:e.target.value}))}/></label>)}</div><label className="field"><span>Reason for edit</span><input aria-label="Reason for edit" minLength={5} required value={reason} onChange={e=>setReason(e.target.value)} placeholder="Explain the correction"/></label><label className="field"><span>Business date</span><input aria-label="Edit business date" type="date" required value={date} onChange={e=>{setDate(e.target.value);setDateConfirmed(false)}}/></label>{(closedHours()||date!==businessDate())&&<label className="checkbox"><input aria-label="Confirm edit business date" type="checkbox" checked={dateConfirmed} onChange={e=>setDateConfirmed(e.target.checked)}/>I confirm the business date {date}.</label>}<div className="payment-total"><span>Current selected stock value <b>{money(sum(chosen,h=>h.cost))}</b></span><span>After edit <b>{money(sum(chosen,h=>'cost' in changes?changes.cost:h.cost))}</b></span></div></fieldset>{message&&<div className="form-message error" role="alert"><AlertCircle size={18}/><div>{message}</div></div>}</div><div className="modal-footer"><span>Changes save together with an audit history.</span><button type="button" className="secondary" disabled={busy} onClick={onClose}>Close</button><button className="primary" type="submit" disabled={busy || !!unconfirmed || !chosen.length || !touched.length}>{busy?<Loader2 className="spin" size={17}/>:<Save size={17}/>}Save changes</button></div></form></section></div>
+}

@@ -1,0 +1,117 @@
+PATNI MOBILE ZONE — HISAB KITAB / REPORTING MAP
+
+ASAL RECORD KAHAN HAI
+Supabase PostgreSQL authoritative database hai. Website, GitHub aur Netlify
+frontend/code host karte hain. Browser drafts permanent business ledger nahi.
+Confirmed save tab hota hai jab database transaction commit ho jaye.
+
+EK ENTRY, LINKED RECORDS
+STOCK IN / USED STOCK IN: har IMEI ka ek handset aur purchase event. Purchase
+Register khud update. Cost inventory asset hai; sirf stock receive karne se cash
+kam nahi hota. Actual payment add ho to us account se Cash Out. Supplier credit
+select karne par unpaid amount named supplier ka payable.
+SALE: exact IMEI SOLD; Revenue aur IMEI-linked Cost of Goods Sold post. Sirf
+received payment Cash In. Baqi customer receivable. Box Pack aur Used alag.
+PENDING: AVAILABLE se PENDING. Business inventory abhi owned hai; sale/revenue
+nahi. Restock existing handset AVAILABLE karta hai, naya purchase nahi.
+BALANCE: Receivable collect karna hai, Payable dena hai. Settlement existing
+balance kam karta hai. Advance recovery sales nahi; supplier payment expense ya
+second purchase nahi.
+EXPENSE: operating cost Profit & Loss mein. Paid part Cash Out; unpaid part
+supplier/party payable. Unsold mobile purchase operating expense nahi.
+PURCHASE: Stock In/Used Stock ke source events ka report, duplicate-entry store
+nahi. Resale accessories quantity/unit cost inventory asset hain.
+CASHBOOK: actual account movements. Cash, Bank, Easypaisa, JazzCash, Other alag.
+Transfers do linked account entries hain; profit nahi. Owner capital/loan ko
+sales revenue na samjhein.
+
+NINE REPORTS
+1 Daily Report: selected business dates ke 6 side-by-side sections—Box Pack
+   Stock, Used Stock, Purchase, Expense, Balance, Total Sales. Neeche full Cash
+   account cashbook aur reconciliation. Summary totals khud derived hote hain;
+   individual source record edit karein.
+2 Stock Report: Today/Period Added versus Total Available. Brand/model/storage
+   folders ke andar individual IMEIs. Edit piece ek handset correct karta hai.
+   Duplicate Edit Folder actions hata diye gaye hain.
+3 Sale Report: Box Pack/Used/All; original sale, returns/corrections, actual COGS,
+   sale value, gross profit, received payments/customer.
+4 Used Stock Report: used acquisitions alag, purchase date/cost/current or cutoff
+   status. Used Sale ke liye Sale Report ka USED filter.
+5 Pending Report: handovers aur unka Pending/Sold/Restocked history. Current
+   pending handover ko edit/remove kar sakte hain; sold history ko sale se correct
+   karein.
+6 Balance Report: receivables/payables, settlements, outstanding. Linked payments
+   source events hain; debt creation aur debt payment alag effects hain.
+7 Expense Report: operating expenses, paid amounts/status and reversals.
+8 Purchase Report: one acquisition per source purchase, quantity/value, actual
+   payments and remaining payable. Record payment se same purchase pay hoti hai.
+9 Cashbook Report: chronological account receipts/payments, running balances,
+   party/account filters. Edit/Remove same linked source transaction par lagta hai.
+
+FORM CLEANUP
+Purchase Reference, Notes, Due Date, optional contact/colour fields and zero-only
+scan badges daily entry se remove/hide hain. Existing historical values delete
+nahi hue. Live nonzero scan success/error counts aur clear errors abhi dikhte hain.
+Full payment aur supplier credit controls abhi essential hain; inko chhupane se
+unpaid purchases ko cash payment samajhne ka risk hota hai.
+
+ACCOUNTING FORMULAS
+Closing wallet = Opening wallet + Receipts - Payments.
+Gross Profit = Net Sales - Cost of Sold Phones.
+Net Operating Profit = Gross Profit - Operating Expenses.
+Advance given receivable hai. Unsold handset inventory asset hai.
+Cash balance ko profit kabhi na samjhein.
+
+EDIT / REMOVE
+Reports ke Edit aur Remove controls original event se linked hain. Financial Edit
+one atomic operation mein original effect reverse aur replacement post karta hai.
+Dono ke immutable records reason/reference ke saath retained hain. Same UUID retry
+se duplicate posting nahi hoti. Correction ke Cashbook children ko account-wise
+net kiya jata hai, taake edit se second full payment count na ho.
+Remove active entry ka business effect cancel karta hai; audit history silently
+erase nahi hoti. Stock Remove live stock se handset nikalta hai, identity/history
+retains. Sold stock ko seedha delete nahi kar sakte. Related sale/settlements/
+stock-cost edits ko pehle correct karna hota hai; unsafe correction rollback hoti
+hai. Disabled history rows summary/reversal/already corrected records hain; active
+replacement ya linked source select karein.
+Correction current selected business date mein post hoti hai; old closed periods
+silently rewrite nahi hote. Backdate karna ho to day reopen with audit reason.
+
+CASH / BANK BALANCE CORRECTION
+Dashboard/Cashbook mein Correct balance -> account -> actual balance -> reason.
+Database current balance se difference calculate karta hai. Negative recorded
+balance ko actual verified balance par correct kar sakte hain. Equity/balance
+correction counter-entry banti hai, sales/expense/loan nahi. Actual missing sale,
+expense ya supplier payment ho to us original workflow ko correct karna behtar hai.
+Concurrent device balance badle to refresh/review required, silent overwrite nahi.
+
+DATABASE STRUCTURE
+ events: durable UUID, kind, business date, immutable payload, actor, reversal link.
+ handsets: unique IMEI, actual cost, stock type/status and acquisition reference.
+ movements: account payments, unique event/account.
+ journal: balanced debit-positive postings; event sum always zero.
+ obligations: linked receivable/payable and settlements.
+ daily_closings: idempotent dated summaries; reopening audited.
+ stock_edit_audit: before/after handset edits.
+ owner_config/launch_control: verified owner, opening state and reset epoch.
+
+BUSINESS DAY
+Asia/Karachi, noon se next calendar day 00:59 tak same business day. 01:00–11:59
+closed period mein explicit date confirmation. Hosting change scheduler enable
+nahi karta. Scheduled jobs and Drive backups ko separately configure/test karein.
+
+FRESH START — OWNER AUTHORIZED ALL ENTRIES
+final-fresh-start.sql.txt full business update + atomic private archive + reset
+karta hai. ALL test AND real stock/payments/debts/openings reset honge. Pehle app
+Export all data privately download karein; all app tabs close karein. Project admin
+SQL Editor required. Owner/RLS/schema/settings/TAC cache retained. Fixed request ID
+same reset ko dobara chalane par newer entries ko delete nahi karta. New epoch old
+browser drafts/retry IDs invalidate karta hai. Fresh start normal Remove se alag,
+administrator-only operation hai. Production build test/sample data seed nahi karta.
+
+BACKUP / RECOVERY
+Code ZIP aur real business JSON alag rakhein. Manual Export all data regularly.
+Restore only separate EMPTY project with migrations through 008, correct owner and
+service setup. Reconcile every wallet, inventory, debts and P&L. JSON contains no
+SMTP/API secrets or Auth account configuration. Automatic backup ka real delivery
+and restore drill verify kiye baghair usko active na samjhein.

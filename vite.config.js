@@ -1,0 +1,4 @@
+import {defineConfig,loadEnv} from 'vite';
+import react from '@vitejs/plugin-react';
+import {safePublicKey,safeSupabaseUrl} from './src/public-config.js';
+export default defineConfig(({mode})=>{const env=loadEnv(mode,process.cwd(),'');const url=env.VITE_SUPABASE_URL||'',key=env.VITE_SUPABASE_ANON_KEY||'';if((url||key)&&(!safeSupabaseUrl(url)||!safePublicKey(key)))throw Error('Configure an HTTPS Supabase project URL and a public publishable/anon key. Backend secrets must never enter frontend configuration.');for(const name of Object.keys(env))if(name.startsWith('VITE_')&&/SECRET|PASSWORD|SERVICE_ROLE|IMEI.*KEY|REFRESH_TOKEN/.test(name))throw Error('A server-only credential name was placed in frontend configuration. Remove it before building.');return {plugins:[react()],build:{chunkSizeWarningLimit:1800}}});
