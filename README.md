@@ -4,7 +4,7 @@ Chromebook-first retail inventory and accounting PWA, with a React frontend and 
 
 **Current access:** the existing public site uses the supplied Supabase project connection. Email-code login is now the default, with Google optional. Apply migration 003 and configure the email templates in [EMAIL-LOGIN.md](public/EMAIL-LOGIN.md). The verified owner can start shop setup without the former ten-item technical checklist; RLS, opening confirmation and accounting validation remain enforced. No unverified service has been marked passed.
 
-**Verification:** 74 passing automated tests cover database/accounting behavior, owner access and startup health checks. Browser fixtures cover email-code errors/success, session persistence, recovery and mobile layout. Actual email delivery, real owner login on two devices, IMEI API access and scheduled backups remain unverified. The publishable key cannot administer the database or SMTP settings.
+**Verification:** 81 passing automated tests cover database/accounting behavior, owner access and startup health checks. Browser fixtures cover email-code errors/success, session persistence, recovery and mobile layout. Actual email delivery, real owner login on two devices, IMEI API access and scheduled backups remain unverified. The publishable key cannot administer the database or SMTP settings.
 
 Opening save error `UPDATE requires a WHERE clause`: apply only [migration 004](supabase/migrations/004_safe_updates.sql), then retry the existing pending request. See [recovery steps](public/OPENING-REPAIR.md).
 
@@ -61,7 +61,7 @@ No spreadsheet or screen recording was attached to this task. The Daily Report f
 ## Limits that matter
 
 - Production needs HTTPS, Supabase configuration and a real verified owner. Real email delivery and cloud business operations must still be tested; training fixtures are isolated from production.
-- Internet is required for real transactions. There is no automatic offline transaction queue. No uncertain request is silently discarded or retried with a different ID.
+- Initial online owner sign-in is required per device. Supported new entries can use the durable device outbox; only server-confirmed entries affect reports. See public/OFFLINE-AND-SECOND-EMAIL.md. No uncertain request is silently discarded or retried with a different ID.
 - The default 12:00–01:00 business session is fixed in the server functions. Changing it requires a reviewed migration, not a cosmetic setting.
 - Account deficits are allowed, displayed in red, and need reconciliation. Cash counts do not silently change ledger balances. Differences require an explicit explained accounting correction.
 - Manual returns reverse the whole original event and its original payment accounts. This is a full cancellation/return flow, not arbitrary partial refunds or stock write-downs.
@@ -79,3 +79,7 @@ Keep the lockfile and source under version control. Back up before applying migr
 ## Final owner-requested update
 
 Compact desktop forms and explicit mobile steps, per-piece stock edits, audited report Edit/Remove, wallet balance corrections and the reporting map are included. See [FINAL-UPDATE.md](public/FINAL-UPDATE.md) and [hisab_kitab.txt](public/hisab_kitab.txt). Apply migration 008 or the current combined update to enable financial corrections. The owner authorized a full reset after backup, but the live reset has NOT been executed by this workspace. Use the reviewed administrator-only final-fresh-start SQL, which archives the ledger and resets all real/test entries exactly once.
+
+## Slow internet and additional email update
+
+Read [OFFLINE-AND-SECOND-EMAIL.md](public/OFFLINE-AND-SECOND-EMAIL.md). Migration 009 adds explicit additional owner emails; `supabase/add-secondary-owner.sql` authorizes the requested address after 009. Existing records and primary owner are preserved. Owner-scoped IndexedDB caches confirmed snapshots and a FIFO outbox; the cloud remains authoritative. Provider TAC caching policy has not been changed or activated by this update.

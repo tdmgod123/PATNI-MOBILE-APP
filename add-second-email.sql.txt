@@ -1,0 +1,33 @@
+-- Add mobilepatni88@gmail.com; preserve memonboy700@gmail.com and all shop data.
+begin;
+-- Additional explicitly authorized emails share this ONE shop. No records are reset.
+
+alter table public.owner_config add column if not exists additional_owner_emails text[] not null default '{}';
+create or replace function public.is_owner() returns boolean
+language sql stable security definer set search_path=public as $$
+ select exists(
+  select 1 from public.owner_config c join auth.users u on u.id=auth.uid()
+  where u.email_confirmed_at is not null
+   and u.raw_app_meta_data->>'provider' in ('google','email')
+   and (
+    (lower(u.email)=lower(c.email) and (c.owner_id is null or c.owner_id=u.id))
+    or lower(u.email)=any(c.additional_owner_emails)
+   )
+ )
+$$;
+-- Existing policies/RPCs call is_owner(); table writes remain administrator-only.
+
+-- Run after 009 as administrator. This authorizes full shop access for this email.
+-- Existing primary owner, financial records, RLS and all inventory are preserved.
+
+do $$begin
+ if not exists(select 1 from public.owner_config where id=true and lower(email)='memonboy700@gmail.com') then
+  raise exception 'Primary owner differs. Review owner_config before authorizing another email';
+ end if;
+end$$;
+update public.owner_config
+ set additional_owner_emails=array(select distinct lower(trim(x)) from unnest(additional_owner_emails||array['mobilepatni88@gmail.com']) as t(x))
+ where id=true;
+select email as primary_owner,additional_owner_emails from public.owner_config where id=true;
+
+commit;

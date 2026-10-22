@@ -1,0 +1,65 @@
+PATNI MOBILE ZONE — SECOND EMAIL + OFFLINE/SLOW INTERNET UPDATE
+Prepared 22 October 2026. Target: your GitHub repository and Netlify website.
+
+LIVE STATUS
+This package has NOT been deployed to your Netlify account or executed in your
+Supabase project. No live shop record or balance was changed. No reset is needed.
+
+A. SECOND EMAIL (can apply independently of frontend files)
+1. Current app > Backup & Restore > Export all data. Save privately.
+2. Open https://supabase.com/dashboard/project/hugcsgdzcudtarncassh
+3. SQL Editor > New query. Open PATNI-ADD-SECOND-EMAIL.sql, copy ALL text,
+   paste and Run as the project administrator.
+4. Success result: primary_owner = memonboy700@gmail.com and
+   additional_owner_emails contains mobilepatni88@gmail.com.
+5. Netlify website par second email se code request/login karein. Dono emails
+   ko same shop ka full access milega. Primary email replace nahi hoga.
+6. Code delivery restricted ho to Supabase custom SMTP recipient/delivery
+   settings check karein. Password, OTP ya SMTP secret chat mein na bhejein.
+
+B. INSTALL THE APP UPDATE THROUGH YOUR GITHUB
+1. Export current cloud backup. Finish/resolve any old Retry/confirm request.
+   All devices par pending/unsaved forms resolve karein; site data clear na karein.
+2. PATNI-MOBILE-ZONE-GITHUB-UPDATE.zip extract karein.
+3. Apne PRIVATE GitHub repository ke ROOT par Add file > Upload files use karein.
+   Extracted ZIP ke ANDAR ke files/folders upload karein, ZIP itself nahi.
+   Existing same-path files replace hongi; baqi project files preserve karein.
+4. Confirm src/main.jsx, src/cloud.js, src/outbox.js, src/offline-store.js,
+   src/OfflineQueue.jsx, scripts/prepare-pwa.mjs and public documentation uploaded.
+   Commit to your Netlify production branch (normally main).
+5. Netlify Deploys mein npm run build successful hone dein; publish directory dist.
+   Existing Supabase URL/publishable key environment variables waise hi rahengi.
+6. SAME Netlify URL online open/reload karein. New service worker ke liye app
+   close/reopen karein. 'Work offline / slow internet' aur 'Offline app ready'
+   check karein. Har device par pehle online sign-in/cloud refresh zaroor karein.
+7. Agar GitHub update immediate available nahi, READY-TO-HOST ZIP ka extracted
+   content existing Netlify project's manual deploy mein upload ho sakta hai.
+   Baad mein GitHub source bhi update karein; warna next Git deploy old code laega.
+
+C. SHOP KE SLOW INTERNET PAR USE
+1. Online download/sign-in complete karein, phir Work offline / slow internet.
+2. Manual Brand/Model ya Repeat Model se phones scan/Queue handset karein.
+   Screen says awaiting cloud sync. Yeh abhi cloud-confirmed stock nahi.
+3. Offline entries, count and durable IDs device queue mein dikhenge. Confirmed
+   reports/cash/profit last successful cloud snapshot dikhayenge, queue nahi.
+4. Reconnect & sync press karein. Queue zero aur cloud confirmation ka wait karein.
+5. Same new handset ko sync se pehle sell/pending dobara queue nahi kar sakte.
+   Conflicts pause hote hain. Unknown commit ko nayi entry ki tarah re-enter nahi.
+6. Browser profile/device change ya site data clear karne se pehle sync karein.
+   Offline extended use mein Export device queue privately save karein.
+   Unsynced queue doosri device par automatically nahi aati; device loss risk hai.
+7. First login, API lookup, corrections/removals, opening setup, wallet correction,
+   closing and restore require internet. Doosri device ka cached stock stale ho
+   sakta hai; server sync par availability/duplicate/payment validation karta hai.
+
+D. SALES -45,000 / PROFIT -500
+Pichhle business day ki Rs45,000 sale (cost Rs44,500) aaj remove karne par
+AAJ ka net Sales -45,000 / Gross profit -500 ho sakta hai. Dono days mila kar
+net zero, cash receipt/refund zero, aur phone available hona chahiye.
+New dashboard returns/corrections aur all-time totals clearly dikhata hai.
+All-time bhi minus ho to exact sale/reversal dates and event IDs investigate karein;
+iss package ne aapke live records ko zero ya manually alter nahi kiya.
+Cash balance ko is sales-period issue ke liye zabardasti correct na karein.
+
+DETAILS: public/OFFLINE-AND-SECOND-EMAIL.md in the updated source.
+Never run a fresh-start/reset SQL just to install this update.
