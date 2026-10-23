@@ -4,7 +4,7 @@ Chromebook-first retail inventory and accounting PWA, with a React frontend and 
 
 **Current access:** the existing public site uses the supplied Supabase project connection. Email-code login is now the default, with Google optional. Apply migration 003 and configure the email templates in [EMAIL-LOGIN.md](public/EMAIL-LOGIN.md). The verified owner can start shop setup without the former ten-item technical checklist; RLS, opening confirmation and accounting validation remain enforced. No unverified service has been marked passed.
 
-**Verification:** 81 passing automated tests cover database/accounting behavior, owner access and startup health checks. Browser fixtures cover email-code errors/success, session persistence, recovery and mobile layout. Actual email delivery, real owner login on two devices, IMEI API access and scheduled backups remain unverified. The publishable key cannot administer the database or SMTP settings.
+**Verification:** 85 passing automated tests cover database/accounting behavior, owner access and startup health checks. Browser fixtures cover email-code errors/success, session persistence, recovery and mobile layout. Actual email delivery, real owner login on two devices, IMEI API access and scheduled backups remain unverified. The publishable key cannot administer the database or SMTP settings.
 
 Opening save error `UPDATE requires a WHERE clause`: apply only [migration 004](supabase/migrations/004_safe_updates.sql), then retry the existing pending request. See [recovery steps](public/OPENING-REPAIR.md).
 
@@ -83,3 +83,7 @@ Compact desktop forms and explicit mobile steps, per-piece stock edits, audited 
 ## Slow internet and additional email update
 
 Read [OFFLINE-AND-SECOND-EMAIL.md](public/OFFLINE-AND-SECOND-EMAIL.md). Migration 009 adds explicit additional owner emails; `supabase/add-secondary-owner.sql` authorizes the requested address after 009. Existing records and primary owner are preserved. Owner-scoped IndexedDB caches confirmed snapshots and a FIFO outbox; the cloud remains authoritative. Provider TAC caching policy has not been changed or activated by this update.
+
+## Available used stock and prepaid suppliers
+
+Used Stock Report defaults to available-only model folders; acquisition history remains a separate tab. Cashbook quantity is not an inventory grand total. Migration 010 links paid supplier advances to handset receipts, supports partial coverage, audited reversal and backup replay, and preserves all existing records. Read [CLOSING-STOCK-ADVANCES.md](public/CLOSING-STOCK-ADVANCES.md). The current complete non-destructive update includes 006–010; do not reapply older standalone wrappers afterward. IMEICheck still needs its exact provider contract and live verification.

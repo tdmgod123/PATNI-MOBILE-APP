@@ -1,0 +1,23 @@
+name: Patni daily closing
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '5 20 * * *' # Around 01:05 Asia/Karachi; scheduler may be delayed.
+permissions:
+  contents: read
+jobs:
+  close:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - name: Close eligible recorded business days
+        run: npm run close
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}

@@ -1,6 +1,8 @@
 # PATNI MOBILE ZONE — IMEI lookup setup
 
-The latest live endpoint check returned **404: Requested function was not found** for `tac-lookup`. This is a missing backend deployment, not a rejected IMEI. The owner has not yet obtained a provider key. Automatic brand/model lookup is not active or verified.
+The owner reports receiving an **IMEICheck** key and caching permission. The key's validity, live provider requests, pricing and quotas have NOT been verified. The current backend adapters support **HiCellTek** and **imei.info**; a separate IMEICheck adapter still needs that provider's exact official documentation. Do not substitute another provider merely because its name is similar.
+
+Store the key ONLY in **Supabase → Edge Functions → Secrets → `IMEI_API_KEY`**. Keep `IMEI_PROVIDER=disabled` until the correct adapter is installed; setting a key alone does not activate a new provider. Set `APP_ORIGIN=https://patni-mobile.netlify.app`. Never paste the key into chat, browser code, GitHub or Netlify `VITE_` variables.
 
 Barcode input, manual model entry and Repeat Model do not need a provider key. Complete opening balances, enter the first handset's model/storage/cost manually and save it. Repeat Model reuses the confirmed model for further IMEI scans, without API calls. Wait for each cloud confirmation.
 
@@ -10,7 +12,7 @@ Barcode input, manual model entry and Repeat Model do not need a provider key. C
 2. Go to **Edge Functions** and choose **Deploy a new function / Via Editor** (the label may say Create function).
 3. Name the function **tac-lookup** exactly.
 4. Open this complete, single-file TypeScript code:
-   https://patni-mobile-zone.digiguider.chatgpt.site/function-setup/tac-lookup.ts.txt
+   https://patni-mobile.netlify.app/function-setup/tac-lookup.ts.txt
 5. Replace the editor's `index.ts` starter contents with the COMPLETE code, then deploy. This is Edge Function code, NOT SQL. Do not paste it into SQL Editor. The supplied file already includes its shared helpers; no additional local files are required. The npm imports are server dependencies and stay at the top.
 6. Keep **Verify JWT** enabled. The app sends the signed-in owner's session token; the function additionally verifies `is_owner()` against your database. Both confirmed email-code and Google owner sessions are supported. Do not replace owner authorization with public access.
 

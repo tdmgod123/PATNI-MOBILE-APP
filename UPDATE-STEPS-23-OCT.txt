@@ -1,0 +1,64 @@
+PATNI MOBILE ZONE — AVAILABLE USED STOCK + SUPPLIER ADVANCES + CLOSING HELP
+23 October 2026. Current shop: https://patni-mobile.netlify.app/
+
+THIS IS NOT A RESET. Existing stock, sales, payments, cashbook and owner emails
+are preserved. No change has yet been made to your live GitHub/Netlify/Supabase.
+Do not run an older fresh-start SQL to install these changes.
+
+INSTALL
+1. Export a private business backup. Resolve unknown saves; pause entries briefly.
+   Keep your current Supabase project and Netlify environment settings.
+2. Supabase > SQL Editor > New query. Copy ALL of PATNI-STOCK-ADVANCE-UPDATE.sql
+   and Run. It installs current non-destructive support through 010, after your
+   existing core/email schema. BEFORE and AFTER business-record counts should match;
+   supplier_advances_available should be true. No payment is posted by this SQL.
+3. Extract PATNI-23-OCT-GITHUB-UPDATE.zip. In your existing private GitHub repository
+   ROOT use Add file > Upload files. Upload the contents at their existing paths,
+   not the ZIP file or an extra parent folder. Commit to your production branch.
+4. Netlify build npm run build / publish dist must succeed. Open your same app URL
+   ONLINE, hard reload Ctrl+Shift+R and reopen. Do not clear site data holding drafts.
+5. Used Stock Report should open AVAILABLE USED STOCK folders. Sold/Pending phones
+   are excluded from this current view; acquisition history stays in its own tab.
+   Sale/Pending history and existing payments are retained. Daily worksheet remains
+   a detailed record of acquisitions/activity in the selected business period.
+
+SUPPLIER ADVANCE
+Today: Cashbook > Movement type Supplier advance - paid before stock arrives.
+Enter supplier/name/order, actual paid amount and payment account, Pay full/Add,
+save once. This records money out and a supplier advance receivable, not an expense.
+When phone arrives: Stock In (box pack) or Used Stock In > scan actual IMEI >
+actual cost > Apply earlier supplier advance > select and confirm amount.
+For full advance coverage, leave NEW payment empty. The already paid advance
+must not create another Cash Out. Only record genuinely additional payment.
+Any uncovered purchase cost becomes supplier payable; unused advance remains.
+Select/confirm an advance separately for each incoming handset; it clears after
+save to prevent accidental reuse. Sync a queued advance before applying it.
+
+DAILY CLOSING
+Sync all devices first. Daily Report > select one business date. Count actual
+physical Cash (not Bank/Easypaisa/JazzCash), enter it optionally, Save daily closing.
+It records expected vs counted cash and protects that day's report; it does not
+create a cash movement, sale or expense, and does not force cash balance to zero.
+Manual closing is needed unless you configure an actual server scheduler.
+CLOSING-WORKFLOW.yml.txt is an optional GitHub workflow; it is NOT enabled merely
+by uploading this update. Read public/CLOSING-STOCK-ADVANCES.md for its secrets,
+manual verification, schedule timing and offline/late-entry rules.
+Never put service-role keys or any server secret into frontend VITE_ variables.
+
+IMEICHECK KEY
+Supabase > Edge Functions > Secrets > Add IMEI_API_KEY and paste key privately.
+APP_ORIGIN = https://patni-mobile.netlify.app
+Current adapters are HiCellTek and imei.info. IMEICheck needs the correct official
+API endpoint/docs; the owner's exact provider dashboard URL is still pending.
+Keep IMEI_PROVIDER=disabled until that integration is installed/tested.
+Do not choose imei.info for an IMEICheck key merely because names look similar.
+Provider key validity, quotas and live results have NOT been tested in this handover.
+
+PHOTO / CASHBOOK
+Cashbook shows receipts/payments, not available inventory. Movement qty is no
+longer summed as if it were the number of stock phones. The photo's receipts
+1,268,000 minus payments 1,466,500 = -198,500 before opening funds. Verify actual
+opening/account/payment records if physical cash differs; no opening balance has
+been invented or reset by this update.
+
+DETAILS: public/CLOSING-STOCK-ADVANCES.md in your updated website/source.

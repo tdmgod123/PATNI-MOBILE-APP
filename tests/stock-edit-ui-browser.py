@@ -28,7 +28,7 @@ with sync_playwright() as p:
   page.get_by_role('button',name='Save changes',exact=True).click()
  def info():return context.request.get(backend+'/fixture/info').json()
  page.goto(url,wait_until='networkidle');before=info()['snapshot'];initial_movements=before['movements']
- page.locator('.sidebar').get_by_role('button',name='Used Stock Report',exact=True).click();page.get_by_label('Period',exact=True).select_option('All time')
+ page.locator('.sidebar').get_by_role('button',name='Used Stock Report',exact=True).click();page.get_by_role('button',name='ACQUISITION HISTORY',exact=True).click();page.get_by_label('Period',exact=True).select_option('All time')
  assert page.get_by_role('button',name='Edit piece',exact=True).count()==2
  assert page.locator('button:has-text("Edit piece"):enabled').count()==1
  # Missing migration explains why and offers a cloud recheck; it cannot post an edit.
@@ -57,12 +57,13 @@ with sync_playwright() as p:
  assert context.request.post(backend+'/fixture/concurrent').ok;requests_before=len(info()['requests']);save();expect(page.get_by_role('alert')).to_contain_text('Stock changed on another device');assert len(info()['requests'])==requests_before
  save();expect(page.get_by_role('dialog')).to_have_count(0);current=info()['snapshot'];samsung=[h for h in current['handsets'] if h['brand']=='Samsung'];edited=next(h for h in samsung if h['imei']==imei(15001));assert edited['model']=='Galaxy A07' and edited['asking_price']==42000;assert sorted(h['cost'] for h in samsung)==[37000,38000];assert sorted(h['storage'] for h in samsung)==['128GB','64GB'];assert current['movements']==initial_movements
  # Used handset editing and before/after audit are available from the same report.
- page.locator('.sidebar').get_by_role('button',name='Used Stock Report',exact=True).click();page.get_by_label('Period',exact=True).select_option('All time');page.locator('tbody tr').filter(has_text=imei(15002)).get_by_role('button',name='Edit piece',exact=True).click()
+ page.locator('.sidebar').get_by_role('button',name='Used Stock Report',exact=True).click();page.get_by_role('button',name='ACQUISITION HISTORY',exact=True).click();page.get_by_label('Period',exact=True).select_option('All time');page.locator('tbody tr').filter(has_text=imei(15002)).get_by_role('button',name='Edit piece',exact=True).click()
  choose('Purchase cost · PKR','25000');choose('Expected selling price · PKR','28000');page.get_by_label('Reason for edit',exact=True).fill('Used phone verified acquisition correction');save();expect(page.get_by_role('dialog')).to_have_count(0)
  page.locator('tbody tr').filter(has_text=imei(15002)).get_by_role('button',name='History',exact=True).click();expect(page.locator('.stock-edit-history')).to_contain_text('Used phone verified acquisition correction');expect(page.locator('.stock-edit-history')).to_contain_text('Rs. 20,000');expect(page.locator('.stock-edit-history')).to_contain_text('Rs. 25,000');page.get_by_role('button',name='Close history',exact=True).click()
  current=info()['snapshot'];assert len(current['handsets'])==4;assert len([e for e in current['events'] if e['kind']=='stock'])==4;assert current['movements']==initial_movements;assert not errors,errors
  page.set_viewport_size({'width':390,'height':844});page.wait_for_timeout(350);assert page.locator('body').evaluate('(e)=>e.scrollWidth')<=390
- if page.locator('.sidebar').evaluate('(e)=>e.getBoundingClientRect().left>=0'):page.locator('.sidebar').get_by_role('button',name='Used Stock Report',exact=True).click()
+ if page.locator('.sidebar').evaluate('(e)=>e.getBoundingClientRect().left>=0'):
+  page.locator('.sidebar').get_by_role('button',name='Used Stock Report',exact=True).click();page.get_by_role('button',name='ACQUISITION HISTORY',exact=True).click()
  page.locator('tbody tr').filter(has_text=imei(15002)).get_by_role('button',name='Edit piece',exact=True).click();choose('Expected selling price · PKR','29000');page.get_by_label('Reason for edit',exact=True).fill('Mobile selling rate correction');save();expect(page.get_by_role('dialog')).to_have_count(0)
  assert next(h for h in info()['snapshot']['handsets'] if h['imei']==imei(15002))['asking_price']==29000;assert not errors,errors
  page.get_by_role('button',name='Toggle menu',exact=True).click();page.locator('.sidebar').get_by_role('button',name='Stock Report',exact=True).click();page.locator('.model-card').filter(has_text='Galaxy A07').click();page.wait_for_timeout(350);assert page.get_by_role('button',name='Edit folder prices & details',exact=True).count()==0;expect(page.get_by_role('button',name='Edit piece',exact=True)).to_be_visible();assert page.locator('body').evaluate('(e)=>e.scrollWidth')<=390

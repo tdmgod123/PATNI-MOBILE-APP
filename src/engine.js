@@ -286,6 +286,13 @@ export function effectiveMovements(s){
  }
  return [...result,...[...groups.values()].filter(m=>m.amount!==0)];
 }
+// Signed net sales always include audited reversals; expose their components clearly.
+export function salesActivity(s,from='',to='9999-12-31'){
+ const ids=new Set(s.events.filter(e=>e.business_date>=from&&e.business_date<=to).map(e=>e.id));
+ const revenue=s.journal.filter(j=>ids.has(j.event_id)&&j.account==='Revenue');
+ const grossSales=-sum(revenue.filter(j=>j.amount<0),j=>j.amount)||0,returns=sum(revenue.filter(j=>j.amount>0),j=>j.amount);
+ return {grossSales,returns,netSales:Math.round((grossSales-returns)*100)/100};
+}
 export function getMetrics(s, from = '', to = '9999-12-31') {
   const ids = new Set(s.events.filter(e => e.business_date >= from && e.business_date <= to).map(e => e.id));
   const ledger = a => sum(s.journal.filter(j => ids.has(j.event_id) && j.account === a), j => j.amount);

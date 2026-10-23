@@ -10,12 +10,16 @@ export const supabase = configured ? createClient(import.meta.env.VITE_SUPABASE_
     autoRefreshToken: true
   }
 }) : null;
-export async function rpc(name, args = {}) {
+export const projectKey = safeSupabaseUrl(import.meta.env.VITE_SUPABASE_URL) ? new URL(import.meta.env.VITE_SUPABASE_URL).hostname : "unconfigured";
+export function rememberedSession(){try{const token=JSON.parse(localStorage.getItem("sb-"+projectKey.split(".")[0]+"-auth-token")||"null");return token?.user?.id&&token?.access_token?token:null}catch{return null}}
+export async function rpc(name, args = {}, {timeoutMs=15000} = {}) {
   if (!supabase) throw Error('The cloud database has not been configured. Transaction not saved.');
-  const {
-    data,
-    error
-  } = await supabase.rpc(name, args);
+  const controller=new AbortController();let timer;
+  // Bound slow requests even while the SDK is waiting for an auth token refresh.
+  // A timeout is an UNKNOWN commit, never proof that the server rolled back.
+  const timeout=new Promise((_,reject)=>{timer=setTimeout(()=>{controller.abort();reject(Object.assign(Error('Connection timed out. Confirmation is pending; retry the SAME transaction ID.'),{code:'TIMEOUT'}));},timeoutMs)});
+  let result;try{result=await Promise.race([Promise.resolve(supabase.rpc(name,args).abortSignal(controller.signal)),timeout])}finally{clearTimeout(timer)}
+  const {data,error}=result;
   if (error) {
     const message = /obligations_party_check/.test(error.message || '')
       ? transactionPartyError(args.p) || 'Enter the party name for the unpaid balance. This transaction was not saved.'

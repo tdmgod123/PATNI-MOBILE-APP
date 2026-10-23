@@ -75,7 +75,7 @@ export function reportData(s, name, from = '', to = '9999-12-31', opts = {}) {
     }),
     active = selected.filter(e => !reversed(e));
   const added = type => phones.filter(h => h.stock_type === type && h.date >= from && h.date <= to && h.status !== 'REVERSED' && (type==='USED'||h.entry_origin!=='OPENING'));
-  if (name === 'Stock Report' || name === 'Used Stock Report') return table(name, [...dateCols, ...phoneCols, quantity, cost, col('asking_price','Expected selling price','money'), col('sale', 'Sale value', 'money'), status, col('pending_party', 'Pending party'),col('entry_origin','Entry type')], opts.current ? phones.filter(h => h.stock_type === 'BOX PACK' && h.status === 'AVAILABLE') : added(name === 'Used Stock Report' ? 'USED' : 'BOX PACK'));
+  if (name === 'Stock Report' || name === 'Used Stock Report') return table(name, [...dateCols, ...phoneCols, quantity, cost, col('asking_price','Expected selling price','money'), col('sale', 'Sale value', 'money'), status, col('pending_party', 'Pending party'),col('entry_origin','Entry type')], opts.current ? phones.filter(h => h.stock_type === (name==='Used Stock Report'?'USED':'BOX PACK') && h.status === 'AVAILABLE') : added(name === 'Used Stock Report' ? 'USED' : 'BOX PACK'));
   if (name === 'Sale Report') {
     const rows = selected.filter(e => e.kind === 'sale' || e.kind === 'reverse' && event(e.payload.event_id)?.kind === 'sale').map(e => {
       const reversal = e.kind === 'reverse',
@@ -116,13 +116,14 @@ export function reportData(s, name, from = '', to = '9999-12-31', opts = {}) {
     }));
   }
   if (name === 'Purchase Report') {
-    return table(name, [...dateCols, col('party', 'Supplier'),col('title','Item / description'), col('stock_type', 'Product type'), ...phoneCols, quantity,{...col('unit_cost','Unit cost','money'),total:false}, cost, col('paid', 'Amount paid', 'money'), col('outstanding', 'Outstanding payable', 'money'), status, col('purchase_ref', 'Reference')], selected.filter(e => ['stock','item_purchase'].includes(e.kind) || e.kind === 'reverse' && ['stock','item_purchase'].includes(event(e.payload.event_id)?.kind)).map(e => {
+    return table(name, [...dateCols, col('party', 'Supplier'),col('title','Item / description'), col('stock_type', 'Product type'), ...phoneCols, quantity,{...col('unit_cost','Unit cost','money'),total:false}, cost, col('cash_paid','Actual purchase payments','money'), col('advance_applied','Earlier advance applied','money'), col('paid', 'Paid / covered', 'money'), col('outstanding', 'Outstanding payable', 'money'), status, col('purchase_ref', 'Reference')], selected.filter(e => ['stock','item_purchase'].includes(e.kind) || e.kind === 'reverse' && ['stock','item_purchase'].includes(event(e.payload.event_id)?.kind)).map(e => {
       const reversal = e.kind === 'reverse',
         source = reversal ? event(e.payload.event_id) : e,
         sign = reversal ? -1 : 1,
         handset=source.kind==='stock'?phone(source.payload.imei):null,
         purchaseCost=handset?.acquired_event===source.id?Number(handset.cost):+(source.payload.amount||source.payload.cost);
-      const paid = sum(source.payload.payments || [], p => p.amount) + sum(all.filter(x => x.kind === 'settle' && x.payload.balance_id === source.id && !reversed(x)), x => sum(x.payload.payments, p => p.amount));
+      const cashPaid = sum(source.payload.payments || [], p => p.amount) + sum(all.filter(x => x.kind === 'settle' && x.payload.balance_id === source.id && !reversed(x)), x => sum(x.payload.payments, p => p.amount));
+      const advanceApplied=Number(source.payload.advance_amount||0),paid=cashPaid+advanceApplied;
       return {
         ...base(source),
         ...(handset?Object.fromEntries(['brand','model','storage','color','purchase_ref'].map(k=>[k,handset[k]])):{}),
@@ -132,7 +133,7 @@ export function reportData(s, name, from = '', to = '9999-12-31', opts = {}) {
         id: e.id,
         qty: sign*(source.payload.quantity||1),
         unit_cost:source.kind==='stock'?purchaseCost:+source.payload.unit_cost,cost:sign*purchaseCost,
-        paid: sign * paid,
+        paid: sign * paid,cash_paid:sign*cashPaid,advance_applied:sign*advanceApplied,
         payment_remaining: reversal || reversed(source) ? 0 : Math.max(0,Math.round((purchaseCost-paid)*100)/100),
         status: reversal || reversed(source) ? 'REVERSED' : paid >= purchaseCost ? 'PAID' : paid > 0 ? 'PARTIAL' : 'UNPAID',
         outstanding: source.payload.on_credit ? sign * (purchaseCost - paid) : 0
@@ -143,9 +144,10 @@ export function reportData(s, name, from = '', to = '9999-12-31', opts = {}) {
     return table(name, [col('party', 'Party'), col('title', 'Title'), col('direction', 'Type'), col('date', 'Date'), col('due_date', 'Due date'), col('amount', 'Original amount', 'money'), col('settled', 'Received / paid', 'money'), col('outstanding', 'Outstanding', 'money'), status, col('id', 'Reference')], all.filter(e => ['balance','opening_balance','sale','expense','stock','item_purchase'].includes(e.kind) && !reversed(e)).flatMap(e => {
       const o = s.obligations.find(o => o.id === e.id);
       if (!o) return [];
-      const settled = sum(all.filter(x => x.kind === 'settle' && x.payload.balance_id === e.id && !reversed(x)), x => sum(x.payload.payments, p => p.amount));
+      const advanceUsed=sum(all.filter(x=>x.kind==='stock'&&x.payload.advance_id===e.id&&!reversed(x)),x=>x.payload.advance_amount);
+      const settled = advanceUsed+sum(all.filter(x => x.kind === 'settle' && x.payload.balance_id === e.id && !reversed(x)), x => sum(x.payload.payments, p => p.amount));
       const initialPaid=sum(e.payload.payments||[],p=>p.amount);
-      const amount=e.kind==='stock' && e.payload.on_credit?Number(phone(e.payload.imei).cost)-initialPaid:Number(o.amount);
+      const amount=e.kind==='stock' && e.payload.on_credit?Number(phone(e.payload.imei).cost)-initialPaid-Number(e.payload.advance_amount||0):Number(o.amount);
       if(amount===0 && e.kind==='stock' && Number(e.payload.cost)===initialPaid)return [];
       const outstanding = amount - settled;
       const relevant = inPeriod(e) || selected.some(x => x.payload.balance_id === e.id) || opts.open;
@@ -189,7 +191,7 @@ export function reportData(s, name, from = '', to = '9999-12-31', opts = {}) {
         running
       });
     }
-    return table(name, [...dateCols, col('id', 'Transaction ID'), col('title', 'Transaction'), col('party', 'Party'), col('imei', 'IMEI / reference'), quantity, col('account', 'Account'), col('cashIn', 'Cash In', 'money'), col('cashOut', 'Cash Out', 'money'), col('running', opts.party ? 'Net party movements' : 'Running balance', 'money')], rows);
+    return table(name, [...dateCols, col('id', 'Transaction ID'), col('title', 'Transaction'), col('party', 'Party'), col('imei', 'IMEI / reference'), {...quantity,label:'Movement qty',total:false}, col('account', 'Account'), col('cashIn', 'Cash In', 'money'), col('cashOut', 'Cash Out', 'money'), col('running', opts.party ? 'Net party movements' : 'Running balance', 'money')], rows);
   }
   if (name === 'Daily Report') {
     const sales = reportData(s, 'Sale Report', from, to),

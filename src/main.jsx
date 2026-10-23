@@ -1,10 +1,13 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Smartphone, LayoutDashboard, CalendarDays, Package, ShoppingBag, RefreshCw, Clock3, Wallet, Receipt, ArrowDownLeft, ArrowUpRight, BookOpen, Settings, Database, Search, ChevronRight, ChevronDown, Menu, X, Plus, Check, CheckCircle2, AlertCircle, ArrowRight, ScanLine, Cloud, ShieldCheck, Download, FileSpreadsheet, FileText, Folder, LogOut, Loader2, ArrowLeftRight, ExternalLink, ChevronLeft, History, Lock, WifiOff } from 'lucide-react';
-import { ACCOUNTS, money, sum, businessDate, closedHours, shiftDate, clock, validIMEI, emptyState, seedDemo, applyDemo, getMetrics } from './engine';
+import { ACCOUNTS, money, sum, businessDate, closedHours, shiftDate, clock, validIMEI, emptyState, seedDemo, applyDemo, getMetrics, salesActivity } from './engine';
 import { REPORTS, reportData, groupPhones, col } from './reports';
-import { configured, supabase, rpc, draft, syncBookEpoch } from './cloud';
+import { configured, supabase, rpc, draft, syncBookEpoch, projectKey, rememberedSession } from './cloud';
 import { watchCloudRefresh } from './cloud-refresh';
+import {deviceScope,readOutbox,changeOutbox,cacheSnapshot,cachedSnapshot,clearSnapshot,deviceRecord,retainDeviceStorage} from './offline-store';
+import {appendQueued,drainOutbox,isConnectionError,QUEUE_KINDS} from './outbox';
+import {OfflineQueue} from './OfflineQueue';
 import { OwnerLogin } from './OwnerLogin';
 import { StockEditor } from './StockEditor';
 import { StockEditSetup } from './StockEditSetup';
@@ -119,6 +122,11 @@ function App() {
   const demo=TRAINING&&trainingMode;
   const [authorized,setAuthorized]=useState(false),[cloudError,setCloudError]=useState('');
   const ownerSessionId=session?.user?.id;
+  const scope=ownerSessionId?deviceScope(projectKey,ownerSessionId):null;
+  const [queue,setQueue]=useState([]),[workingOffline,setWorkingOffline]=useState(false),[cachedAt,setCachedAt]=useState(null),[syncing,setSyncing]=useState(false),[offlineReady,setOfflineReady]=useState(false);
+  const syncLock=useRef(false),refreshFlight=useRef(null),scopeRef=useRef(scope);scopeRef.current=scope;
+  const reloadQueue=async()=>{if(scope){const rows=await readOutbox(scope);setQueue(rows);return rows;}return [];};
+  const unconfirmedRef=useRef(unconfirmed);unconfirmedRef.current=unconfirmed;
   const busy = useRef(false),
     stateRef = useRef(state);
   stateRef.current = state;
@@ -142,9 +150,14 @@ function App() {
   }, [notice]);
   const refresh = async () => {
     if (demo) return;
+    if(navigator.onLine===false)throw Object.assign(Error('Offline · showing last confirmed records'),{code:'NETWORK'});
+    if(refreshFlight.current)return refreshFlight.current;
+    const selectedScope=scopeRef.current;
+    const run=(async()=>{
     setLoading(true);
     try {
       const s = await rpc('snapshot');
+      if(selectedScope!==scopeRef.current)throw Error('Owner session changed. Reload this workspace.');
       if(!s.launch)throw Error('Apply the production-launch migration before enabling business use.');
       const epochChanged = await syncBookEpoch(s.launch.ledger_epoch);
       if (epochChanged || (stateRef.current.launch && stateRef.current.launch.ledger_epoch !== s.launch.ledger_epoch)) {
@@ -157,6 +170,7 @@ function App() {
       setAuthorized(true);setCloudError('');
       setSync('Cloud confirmed');
       setUpdated(new Date());
+      if(selectedScope){try{await cacheSnapshot(selectedScope,s);setCachedAt(null)}catch{notify('Cloud records loaded, but offline storage is unavailable. Keep internet connected.','error');}}
       const pending = await draft('get');
       if (pending?.type === 'pending' && s.events.some(e => e.id === pending.id)) {
         await draft('delete');
@@ -169,12 +183,31 @@ function App() {
       setLastModel(last?{...last.payload,...(lastPhone || {})}:null);
       return s;
     } catch (e) {
-      setCloudError(e.message);setSync('Cloud unavailable');
-      notify(e.message, 'error');
+      setCloudError(e.message);setSync('Cloud unavailable · cached records');
+      if(!isConnectionError(e)){setAuthorized(false);if(selectedScope)await clearSnapshot(selectedScope);}
+      else if(selectedScope){const cached=await cachedSnapshot(selectedScope);if(cached&&selectedScope===scopeRef.current){stateRef.current=cached.snapshot;setState(cached.snapshot);setAuthorized(true);setCachedAt(cached.at);}}
+      if(!stateRef.current.launch)notify(e.message,'error');
       throw e;
     } finally {
       setLoading(false);
-    }
+    }})();
+    refreshFlight.current=run;try{return await run}finally{refreshFlight.current=null}
+  };
+  const syncDevice=async()=>{
+    if(!scope||demo||syncLock.current||busy.current||unconfirmedRef.current||workingOffline||navigator.onLine===false)return;
+    const run=async()=>{syncLock.current=true;setSyncing(true);try{
+      await drainOutbox({read:()=>readOutbox(scope),change:fn=>changeOutbox(scope,fn),snapshot:refresh,post:(p,id)=>{if(scope!==scopeRef.current)throw Object.assign(Error('Owner session changed. Sign in as the original queue owner.'),{code:'OWNER_CHANGED'});return rpc('post_event',{p,request_id:id})},onChange:reloadQueue});
+      if(!busy.current)await refresh();
+    }catch(e){setSync('Awaiting connection');}finally{syncLock.current=false;setSyncing(false)}};
+    if(navigator.locks)await navigator.locks.request('patni-outbox:'+scope,{ifAvailable:true},lock=>lock?run():null);else await run();
+  };
+  const toggleOffline=async()=>{const next=!workingOffline;setWorkingOffline(next);setSync(next?'Device entry mode · cached records':'Reconnecting…');if(scope)await deviceRecord('offline-mode:'+scope,()=>next);if(!next&&navigator.onLine&&(await readOutbox(scope)).length===0)await refresh().catch(()=>{});};
+  const cancelQueued=async(row)=>{
+    if(!confirm('Remove this queued entry? Any real money/phone movement still needs a correct business record.'))return;
+    const run=async()=>{const current=(await readOutbox(scope)).find(x=>x.id===row.id);if(!current)return;
+      if(current.attempts>0){if(current.status!=='blocked')throw Error('This request may already have committed. Reconnect and retry the same ID.');if(!['P0001','P0002','23505','23514','22P02','22003'].includes(current.errorCode))throw Error('This request needs review; export the device queue. It cannot safely be discarded yet.');const latest=await refresh();if(latest.events.some(e=>e.id===row.id))throw Error('Entry is already committed. Use its report correction instead.');}
+      await changeOutbox(scope,xs=>xs.filter(x=>x.id!==row.id));await reloadQueue();
+    };try{if(navigator.locks)await navigator.locks.request('patni-outbox:'+scope,{ifAvailable:true},lock=>{if(!lock)throw Error('Sync is running. Wait and review the queue.');return run()});else{throw Error('Use an updated Chrome browser to safely remove queued entries.');}}catch(e){notify(e.message,'error');}
   };
   useEffect(() => {
     const on = () => setOnline(navigator.onLine);
@@ -185,9 +218,11 @@ function App() {
       setInstall(e);
     };
     window.addEventListener('beforeinstallprompt', installHandler);
-    if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js');
+    if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').then(()=>navigator.serviceWorker.ready).then(()=>setOfflineReady(true)).catch(()=>notify('Offline app download failed. Keep internet connected and reload.','error'));
     if (configured) {
-      supabase.auth.getSession().then(({
+      const restore=navigator.onLine===false?Promise.resolve({data:{session:rememberedSession()}}):supabase.auth.getSession();
+      const remembered=rememberedSession();if(remembered){setSession(remembered);setAuthReady(true);}
+      restore.then(({
         data,error
       }) => {
         setSession(data.session);
@@ -215,18 +250,26 @@ function App() {
   }, []);
   useEffect(() => {
     setAuthorized(false);setState(TRAINING&&demo?seedDemo():emptyState());
-    if (!demo && session) refresh().then(async () => {
-      try {
-        const x = await draft('get');
-        if (x?.type === 'pending') setUnconfirmed(x);else if (x) setRecovery(x);
-      } catch (e) { notify('Draft recovery unavailable: ' + e.message, 'error'); }
-    }).catch(() => {});
+    setQueue([]);setCachedAt(null);
+    if(!demo&&session){let cancelled=false;(async()=>{try{
+      const selectedScope=deviceScope(projectKey,session.user.id),cached=await cachedSnapshot(selectedScope);
+      if(cancelled)return;
+      if(cached){stateRef.current=cached.snapshot;setState(cached.snapshot);setAuthorized(true);setCachedAt(cached.at);setSync('Cached records · not live');}
+      const model=await deviceRecord('last-model:'+selectedScope);if(model)setLastModel(model);
+      const mode=!!(await deviceRecord('offline-mode:'+selectedScope));if(cancelled)return;setWorkingOffline(mode);await reloadQueue();
+      const x=await draft('get');if(x?.type==='pending')setUnconfirmed(x);else if(x)setRecovery(x);
+      await retainDeviceStorage();
+      if(navigator.onLine!==false&&!mode)await refresh();
+      else if(!cached)setCloudError('Open this device online and sign in once before offline use.');
+    }catch(e){if(!cancelled)setCloudError(e.message)}})();return()=>{cancelled=true}}
+
   // Token renewal must not unmount forms or reset report filters for the same owner.
   }, [ownerSessionId, demo]);
   useEffect(() => {
     if (!session || demo) return;
-    return watchCloudRefresh({refresh,canRefresh:()=>!busy.current});
-  }, [ownerSessionId, demo]);
+    return watchCloudRefresh({refresh:async()=>{if(workingOffline)return;if((await readOutbox(scope)).length)await syncDevice();else await refresh();},canRefresh:()=>!busy.current&&!syncLock.current,pollMs:30000});
+  }, [ownerSessionId, demo,workingOffline]);
+  useEffect(()=>{if(!scope||workingOffline||!queue.length)return;const timer=setTimeout(()=>syncDevice(),1200);return()=>clearTimeout(timer);},[scope,workingOffline,queue.length]);
   useEffect(() => {
     const handler = e => {
       if (busy.current || unconfirmed) {
@@ -239,9 +282,10 @@ function App() {
   }, [unconfirmed]);
   const changePage = p => {
     setPage(p);
+    if(['Stock Report','Used Stock Report'].includes(p)){setPeriod('Today');setFrom(businessDate());setTo(businessDate());}
     setFolder(null);
     setQuery('');
-    setOpts(p === 'Stock Report' ? {
+    setOpts(['Stock Report','Used Stock Report'].includes(p) ? {
       current: true
     } : {});
     if (window.innerWidth < 900) setNav(false);
@@ -266,8 +310,9 @@ function App() {
   };
   const submit = async (p, retry = null) => {
     if (busy.current) throw Error('A scan is still saving. This scan has not been accepted; scan it again after confirmation.');
-    if (!demo && !online) throw Error('Offline — transaction not saved. Keep this form and reconnect before retrying.');
+    if(!demo&&syncLock.current&&!QUEUE_KINDS.has(p.kind))throw Error('Wait for device sync before correcting records.');
     if (unconfirmed && !retry) throw Error('Resolve the unconfirmed transaction before entering another.');
+    if(!demo&&(!navigator.onLine||workingOffline)&&!QUEUE_KINDS.has(p.kind))throw Error('Reconnect before editing/removing confirmed records or correcting balances.');
     const partyError = transactionPartyError(retry?.payload || p);
     if (partyError) throw Error(partyError);
     busy.current = true;
@@ -284,17 +329,25 @@ function App() {
         p = retry.payload;
         if (epoch && p.ledger_epoch !== epoch) throw Error('The shop was reset. Reload and start a new entry; do not retry an old test request.');
       } else if (epoch) p = {...p,ledger_epoch:epoch};
+      if(!retry&&!QUEUE_KINDS.has(p.kind)&&(await readOutbox(scope)).length)throw Error('Sync the device queue before correcting confirmed records.');
       const item = {
         type: 'pending',
         ledger_epoch: p.ledger_epoch || null,
         payload: p,
         id
       };
+      const enqueue=async(status='queued')=>{
+        const queued={...item,status,attempts:status==='uncertain'?1:0,created_at:new Date().toISOString()};
+        const rows=await changeOutbox(scope,xs=>appendQueued(xs,queued,stateRef.current));setQueue(rows);
+        await draft('delete');setUnconfirmed(null);setRecovery(null);setSync('Awaiting cloud sync');return {id,queued:true};
+      };
+      if(!retry&&(!navigator.onLine||workingOffline||syncLock.current||(await readOutbox(scope)).length))return await enqueue();
       await draft('put', item);
       setUnconfirmed(item);
       setSync('Saving…');
       try {await rpc('post_event', {p,request_id:id});}
       catch(error){
+        if(!retry&&QUEUE_KINDS.has(p.kind)&&isConnectionError(error))return await enqueue('uncertain');
         // A definite PostgreSQL rejection rolls the atomic correction back.
         // Network/unknown results keep their durable retry ID.
         if(['amend','remove','wallet_adjustment'].includes(p.kind)&&['P0001','P0002','23514','23505','22P02'].includes(error.code)){
@@ -389,6 +442,7 @@ function App() {
     } catch (e) { notify(e.message,'error'); }
     finally { busy.current = false; }
   };
+  const activity=salesActivity(state,businessDate(),businessDate());
   const metrics = getMetrics(state, businessDate(), businessDate()),
     allMetrics = getMetrics(state),
     report = useMemo(() => reportData(state, page, from, to, opts), [state, page, from, to, opts]);
@@ -410,6 +464,7 @@ function App() {
       setLoading(false);
     }
   };
+  const checkOnlineClean=async()=>{if(demo)return;if(!navigator.onLine||workingOffline)throw Error('Reconnect before closing a business day.');if(unconfirmedRef.current||(await readOutbox(scope)).length)throw Error('Sync and confirm all device entries before daily closing.');};
   const closeDay = async () => {
     try {
       if (demo) {
@@ -425,6 +480,7 @@ function App() {
         notify('Sample day closed.');
         return;
       }
+      await checkOnlineClean();
       await rpc('close_day', {
         d: to,
         actual: null
@@ -460,7 +516,8 @@ function App() {
  <main><div className="context-line"><span>Workspace <ChevronRight size={13} /> <b>{page}</b></span><span className="timezone">Asia/Karachi · PKR</span></div>
  {!demo&&<LaunchStatus state={state} refresh={refresh} notify={notify} onOpening={()=>changePage('Opening balances')}/>}
  {demo && <div className="demo-banner"><div><AlertCircle size={16} /><span><strong>Sample workspace</strong> · Practice freely. Sample changes reset on refresh; cloud storage is not configured here.</span></div><button onClick={() => changePage('Settings')}>Set up cloud <ArrowRight size={14} /></button></div>}
- {!online && <div className="warning-banner"><WifiOff size={18} /> Internet disconnected. Transactions are blocked until connection returns; unconfirmed forms stay on this device.</div>}
+ {!online && <div className="warning-banner"><WifiOff size={18} /> Offline. New entries stay on this device awaiting cloud sync. Confirmed totals show the last downloaded records.</div>}
+ {!demo&&<OfflineQueue rows={queue} shellReady={offlineReady} cachedAt={cachedAt||(updated?.toISOString())} workingOffline={workingOffline} onToggle={toggleOffline} onSync={syncDevice} syncing={syncing} onCancel={cancelQueued} onRetry={async row=>{await changeOutbox(scope,xs=>xs.map(x=>x.id===row.id?{...x,status:'queued',error:null}:x));await reloadQueue();}} onExport={()=>download(new Blob([JSON.stringify({project:projectKey,owner:ownerSessionId,exported_at:new Date().toISOString(),entries:queue},null,2)],{type:'application/json'}),'PATNI-device-queue-'+new Date().toISOString().slice(0,10)+'.json')}/>}
  {unconfirmed && <div className="warning-banner"><AlertCircle size={18} /><div><strong>Transaction awaiting confirmation.</strong> Retry safely with the same transaction ID. Do not re-enter it.</div>{canReviewUnpaidStock(unconfirmed)&&<button disabled={loading} onClick={reviewUnpaidStock}>Review / fix entry</button>}<button onClick={retry}>Retry / confirm</button><button onClick={() => refresh().catch(() => {})}>Check cloud</button><button onClick={async () => {
             try {
               const s = await refresh();
@@ -475,7 +532,7 @@ function App() {
               notify(e.message, 'error');
             }
           }}>Review discard</button></div>}
- {unclosed.length > 0 && <div className="warning-banner"><CalendarDays size={18} /><span>{unclosed.length} business day(s) need a closing review. The scheduled job may not yet be configured.</span><button onClick={() => {
+ {unclosed.length > 0 && <div className="warning-banner"><CalendarDays size={18} /><span>{unclosed.length} business day(s) have no saved closing. Review and save them, or configure automatic closing.</span><button onClick={() => {
             changePage('Daily Report');
             setPeriod('Specific date');
             setFrom(unclosed[0]);
@@ -491,7 +548,8 @@ function App() {
           }}>Resume entry</button></div>}
  {page === 'Dashboard' ? <>
  <div className="page-heading"><div><div className="eyebrow">LET’S MAKE IT A GOOD BUSINESS DAY</div><h1>Your shop, at a glance<span className="heading-dot">.</span></h1><p>Every phone. Every payment. Everything in one place.</p></div><button className="secondary" onClick={() => changePage('Daily Report')}><CalendarDays size={17} /> View daily report <ArrowUpRight size={16} /></button></div>
- <div className="dashboard-top"><div className="overview"><div className="section-kicker">TODAY’S OVERVIEW <span className="pill-muted">Business day · {formatDate(businessDate())}</span></div><div className="summary-cards"><Summary icon={ShoppingBag} label="Total sales" value={money(metrics.sales)} foot={`${state.events.filter(e => e.kind === 'sale' && e.business_date === businessDate() && !e.reversed_by).length} phones sold today`} color="blue" /><Summary icon={Package} label="Available stock" value={<>{metrics.available}<small> phones</small></>} foot={money(metrics.inventory) + ' owned stock value'} color="purple" /><Summary icon={ArrowUpRight} label="Gross profit" value={money(metrics.gross)} foot="Sales less cost of sold phones" color="green" /></div></div><div className="cash-card"><div><span><span className="cash-icon"><Wallet size={17} /></span> CASH IN HAND</span><span className="cash-tag">CASH ONLY</span></div><strong>{money(allMetrics.closing)}</strong><p>Opening + received − paid</p><button className="cash-correction-link" onClick={()=>setModal({key:'wallet_adjust',prefill:{account:'Cash'}})}>Correct balance</button><div className="cash-footer"><span><ArrowDownLeft size={15} /> In <b>{money(metrics.cashIn)}</b></span><span><ArrowUpRight size={15} /> Out <b>{money(metrics.cashOut)}</b></span></div></div></div>
+ <div className="dashboard-top"><div className="overview"><div className="section-kicker">TODAY’S OVERVIEW <span className="pill-muted">Business day · {formatDate(businessDate())}</span></div><div className="summary-cards"><Summary icon={ShoppingBag} label="Today’s net sales" value={money(metrics.sales)} foot={`${state.events.filter(e => e.kind === 'sale' && e.business_date === businessDate() && !e.reversed_by).length} phones sold today`} color="blue" /><Summary icon={Package} label="Available stock" value={<>{metrics.available}<small> phones</small></>} foot={money(sum(available,h=>h.cost)) + ' available stock value'} color="purple" /><Summary icon={ArrowUpRight} label="Gross profit" value={money(metrics.gross)} foot="Today’s sales margin including reversals" color="green" /></div></div><div className="cash-card"><div><span><span className="cash-icon"><Wallet size={17} /></span> CASH IN HAND</span><span className="cash-tag">CASH ONLY</span></div><strong>{money(allMetrics.closing)}</strong><p>Opening + received − paid</p><button className="cash-correction-link" onClick={()=>setModal({key:'wallet_adjust',prefill:{account:'Cash'}})}>Correct balance</button><div className="cash-footer"><span><ArrowDownLeft size={15} /> In <b>{money(metrics.cashIn)}</b></span><span><ArrowUpRight size={15} /> Out <b>{money(metrics.cashOut)}</b></span></div></div></div>
+ {activity.returns>0&&<div className="warning-banner"><History size={18}/><div><strong>Returns / corrections today: {money(activity.returns)}</strong><p>Sales posted today {money(activity.grossSales)} − reversals {money(activity.returns)} = net sales {money(metrics.sales)}. A previous day’s sale reversed today can make today negative. All-time net sales {money(allMetrics.sales)} · gross profit {money(allMetrics.gross)}.</p></div><button onClick={()=>{changePage('Sale Report');choosePeriod('All time')}}>View all-time sales</button></div>}
  <div className="global-search"><Search size={21} /><input placeholder="Search available inventory by IMEI, brand, model or storage…" value={query} onChange={e => setQuery(e.target.value)} /><span className="search-tip"><ScanLine size={16} /> Search your stock</span>{query && <button className="icon-button" onClick={() => setQuery('')}><X size={17} /></button>}</div>
  {query && <div className="search-results">{searchGroups.length ? searchGroups.map(g => Object.entries(g.variants).map(([storage, qty]) => <button key={g.key + storage} onClick={() => {
               changePage('Stock Report');
@@ -524,17 +582,18 @@ function App() {
                   setFrom(e.target.value);
                   if (period === 'Specific date') setTo(e.target.value);
                 }} /></Field><Field label="Through"><input type="date" value={to === '9999-12-31' ? '' : to} onChange={e => setTo(e.target.value || '9999-12-31')} /></Field></>}<button className="icon-button" title="Refresh cloud records" onClick={() => demo ? notify('Sample records are up to date.') : refresh().catch(() => {})}><RefreshCw size={18} className={loading ? 'spin' : ''} /></button><span className="filter-note">Business dates · Asia/Karachi</span></div>
- {page === 'Stock Report' && <><div className="tabs"><button className={opts.current ? 'selected' : ''} onClick={() => {
+ {['Stock Report','Used Stock Report'].includes(page) && <><div className="tabs"><button className={opts.current ? 'selected' : ''} onClick={() => {
                 setOpts({
                   current: true
                 });
                 setFolder(null);
-              }}>TOTAL STOCK</button><button className={!opts.current ? 'selected' : ''} onClick={() => {
+              }}>{page==='Used Stock Report'?'AVAILABLE USED STOCK':'TOTAL STOCK'}</button><button className={!opts.current ? 'selected' : ''} onClick={() => {
                 setOpts({
                   current: false
                 });
                 setFolder(null);
-              }}>TODAY STOCK / PERIOD ADDED</button></div><div className="inline-note">{opts.current ? `Available box-pack stock as of ${to === '9999-12-31' ? 'today' : formatDate(to)}. Sold and pending handsets excluded.` : 'Stock added during the selected period. Status is shown at the reporting cutoff.'}</div></>}
+              }}>{page==='Used Stock Report'?'ACQUISITION HISTORY':'TODAY STOCK / PERIOD ADDED'}</button></div><div className="inline-note">{opts.current ? `Available ${page==='Used Stock Report'?'used':'box-pack'} stock as of ${to === '9999-12-31' ? 'today' : formatDate(to)}. Sold and pending handsets excluded.` : 'Stock added during the selected period. Status is shown at the reporting cutoff.'}</div></>}
+ {page === 'Sale Report' && <div className="inline-note">Sales history shows sold handsets and returns. Available inventory is in Stock Report / Used Stock Report; pending phones are in Pending Report.</div>}
  {page === 'Sale Report' && <div className="tabs">{[['', 'ALL SALES'], ['BOX PACK', 'BOX PACK SALE'], ['USED', 'USED SALE']].map(([t, l]) => <button key={l} className={(opts.type || '') === t ? 'selected' : ''} onClick={() => setOpts({
               ...opts,
               type: t
@@ -553,7 +612,7 @@ function App() {
               balance: v,
               open: true
             })}>{v}</button>)}<button onClick={() => openModule('balance')}><Plus size={15} /> New balance</button></div>}
- {page === 'Daily Report' ? <DailyReport report={report} from={from} to={to} state={state} demo={demo} setState={setState} refresh={refresh} notify={notify} closeDay={closeDay} rowActions={basicReportActions} /> : page === 'Stock Report' && !folder ? <><div className="section-title"><div><h2>{opts.current ? 'Available model folders' : 'Models added during period'}</h2><p>Brand → Model → Storage → Individual IMEIs</p></div><strong>{report.rows.length} phones · {money(sum(report.rows, h => h.cost))}</strong></div><div className="model-grid">{groupPhones(report.rows).map(g => <button className="model-card" key={g.key} onClick={() => setFolder(g.key)}><div className="model-brand"><span><Folder size={24} /></span><span>{g.brand}</span><ChevronRight size={18} /></div><h2>{g.model}</h2><div className="variant-list">{Object.entries(g.variants).map(([storage, qty]) => <div key={storage}><span>{storage}</span><strong>{qty} pieces</strong></div>)}</div><div className="model-total"><span>{g.rows.length} phones</span><strong>{money(g.value)}</strong></div></button>)}</div><div className="brand-subtotals">{[...new Set(report.rows.map(h => h.brand))].map(b => <span key={b}><b>{b}</b> {report.rows.filter(h => h.brand === b).length} pcs · {money(sum(report.rows.filter(h => h.brand === b), h => h.cost))}</span>)}</div>{!report.rows.length && <Empty />}</> : <><section className="panel report-panel">{folder && <button className="text-button back-link" onClick={() => setFolder(null)}><ChevronLeft size={16} /> All models</button>}<div className={'panel-heading'+(folder?' stock-folder-heading':'')}><div><h2>{folder ? folder.replace('|', ' ') : report.title}</h2><p>{visibleReport.rows.length} records · Full detail available in exports</p></div>{page === 'Purchase Report' && <div className="button-group"><button className="secondary" onClick={() => openModule('item_purchase')}><Plus size={17}/> Other resale inventory</button><button className="primary" onClick={() => openModule('stock')}><Plus size={17} /> Receive stock</button></div>}</div><DataTable key={[page,from,to,folder,JSON.stringify(opts)].join(':')} data={visibleReport} onRow={r => {
+ {page === 'Daily Report' ? <DailyReport report={report} from={from} to={to} state={state} demo={demo} setState={setState} refresh={refresh} notify={notify} closeDay={closeDay} beforeClose={checkOnlineClean} rowActions={basicReportActions} /> : (page==='Stock Report'||page==='Used Stock Report'&&opts.current) && !folder ? <><div className="section-title"><div><h2>{opts.current ? 'Available model folders' : 'Models added during period'}</h2><p>Brand → Model → Storage → Individual IMEIs</p></div><strong>{report.rows.length} phones · {money(sum(report.rows, h => h.cost))}</strong></div><div className="model-grid">{groupPhones(report.rows).map(g => <button className="model-card" key={g.key} onClick={() => setFolder(g.key)}><div className="model-brand"><span><Folder size={24} /></span><span>{g.brand}</span><ChevronRight size={18} /></div><h2>{g.model}</h2><div className="variant-list">{Object.entries(g.variants).map(([storage, qty]) => <div key={storage}><span>{storage}</span><strong>{qty} pieces</strong></div>)}</div><div className="model-total"><span>{g.rows.length} phones</span><strong>{money(g.value)}</strong></div></button>)}</div><div className="brand-subtotals">{[...new Set(report.rows.map(h => h.brand))].map(b => <span key={b}><b>{b}</b> {report.rows.filter(h => h.brand === b).length} pcs · {money(sum(report.rows.filter(h => h.brand === b), h => h.cost))}</span>)}</div>{!report.rows.length && <Empty />}</> : <><section className="panel report-panel">{folder && <button className="text-button back-link" onClick={() => setFolder(null)}><ChevronLeft size={16} /> All models</button>}<div className={'panel-heading'+(folder?' stock-folder-heading':'')}><div><h2>{folder ? folder.replace('|', ' ') : report.title}</h2><p>{visibleReport.rows.length} records · Full detail available in exports</p></div>{page === 'Purchase Report' && <div className="button-group"><button className="secondary" onClick={() => openModule('item_purchase')}><Plus size={17}/> Other resale inventory</button><button className="primary" onClick={() => openModule('stock')}><Plus size={17} /> Receive stock</button></div>}</div><DataTable key={[page,from,to,folder,JSON.stringify(opts)].join(':')} data={visibleReport} onRow={r => {
                 if (['Stock Report','Used Stock Report'].includes(page) && ['AVAILABLE','PENDING'].includes(state.handsets.find(h=>h.imei===r.imei)?.status)) {openStockEdit(r.imei);return;}
                 if (page === 'Balance Report') setHistory({
                   type: 'party',
@@ -599,7 +658,7 @@ function App() {
                 }}>Record payment</button> : null )?.(r)}</div>} /></section>{page === 'Sale Report' && <div className="inline-note">Gross profit uses each sold IMEI’s actual purchase cost. Returns appear as negative rows on their reversal date and reconcile with the Cashbook and Profit & Loss.</div>}</>}
  </>}
  <footer><span>PATNI MOBILE ZONE <b>•</b> Built for your business.</span><span><ShieldCheck size={13} />{demo ? 'Sample data · Not a live business ledger' : updated ? 'Last cloud refresh ' + clock(updated) : sync}</span></footer></main></div>
- {modal?.key==='entry_correction' ? <EntryCorrection prefill={modal.prefill} initial={modal.form} state={state} submit={submit} notify={notify} unconfirmed={unconfirmed} onClose={()=>setModal(null)}/> : modal?.key==='wallet_adjust' ? <WalletCorrection prefill={modal.prefill} initial={modal.form} state={state} submit={submit} notify={notify} unconfirmed={unconfirmed} onClose={()=>setModal(null)}/> : modal?.key==='stock_edit' ? <StockEditor key={modal.instanceKey || modal.key} prefill={modal.prefill} initial={modal.form} state={state} submit={submit} notify={notify} unconfirmed={unconfirmed} onClose={()=>setModal(null)} onSaved={()=>{setModal(null);setFolder(null)}}/> : modal && <TransactionModal key={modal.instanceKey || modal.key} module={modal.key} initial={modal.form} prefill={modal.prefill} state={state} lastModel={lastModel} demo={demo} onClose={() => setModal(null)} notify={notify} submit={submit} onModel={setLastModel} unconfirmed={unconfirmed} />}
+ {modal?.key==='entry_correction' ? <EntryCorrection prefill={modal.prefill} initial={modal.form} state={state} submit={submit} notify={notify} unconfirmed={unconfirmed} onClose={()=>setModal(null)}/> : modal?.key==='wallet_adjust' ? <WalletCorrection prefill={modal.prefill} initial={modal.form} state={state} submit={submit} notify={notify} unconfirmed={unconfirmed} onClose={()=>setModal(null)}/> : modal?.key==='stock_edit' ? <StockEditor key={modal.instanceKey || modal.key} prefill={modal.prefill} initial={modal.form} state={state} submit={submit} notify={notify} unconfirmed={unconfirmed} onClose={()=>setModal(null)} onSaved={()=>{setModal(null);setFolder(null)}}/> : modal && <TransactionModal key={modal.instanceKey || modal.key} module={modal.key} initial={modal.form} prefill={modal.prefill} state={state} lastModel={lastModel} demo={demo} onClose={() => setModal(null)} notify={notify} submit={submit} onModel={p=>{setLastModel(p);if(scope)deviceRecord('last-model:'+scope,()=>p).catch(e=>notify('Model selection could not be retained: '+e.message,'error'))}} offlineEntry={!online||workingOffline||queue.length>0} unconfirmed={unconfirmed} />}
  {stockEditSetup && <StockEditSetup onClose={()=>setStockEditSetup(null)} onCheck={async()=>{if(stockEditSetup.imei)return openStockEdit(stockEditSetup.imei,stockEditSetup.group,true);const latest=await refresh();if(latest.launch?.stock_edit_available){setStockEditSetup(null);notify('Stock editing is enabled. Click a phone or Edit piece.');return true;}return false;}}/>}
  {history && <HistoryModal info={history} state={state} close={() => setHistory(null)} submit={submit} notify={notify} />}
  {notice && <div className={'toast ' + notice.type}>{notice.type === 'error' ? <AlertCircle size={20} /> : <CheckCircle2 size={20} />}<span>{notice.message}</span><button aria-label="Dismiss notification" onClick={() => setNotice(null)}><X size={16} /></button></div>}
@@ -630,7 +689,7 @@ function DataTable({
   const columns = keys ? data.columns.filter(c => keys.includes(c.key)) : data.columns,
     size = limit || 50,
     rows = data.rows.slice(page * size, page * size + size);
-  return <><div className={'table-scroll ' + (compact ? 'compact' : '')} tabIndex={0} role="region" aria-label={data.title+' table'}><table><thead><tr>{columns.map(c => <th key={c.key} className={c.type === 'money' ? 'numeric' : ''}>{c.label}</th>)}{actions && <th>Actions</th>}</tr></thead><tbody>{rows.map((r, i) => <tr key={(r.id||r.imei||'row')+'|'+(r.account||'')+'|'+i} className={onRow ? 'clickable' : ''} onClick={() => onRow?.(r)}>{columns.map(c => <td key={c.key} className={(c.type === 'money' ? 'numeric ' : '') + (c.key === 'imei' || c.key === 'id' ? 'mono ' : '') + (c.key === 'cashIn' && r[c.key] > 0 ? 'positive ' : c.key === 'cashOut' && r[c.key] > 0 ? 'negative ' : '')}>{r[c.key] == null || r[c.key] === '' ? '—' : c.type === 'status' ? <Badge>{r[c.key]}</Badge> : c.type === 'money' ? money(r[c.key]) : r[c.key]}</td>)}{actions && <td>{actions(r)}</td>}</tr>)}</tbody>{!compact && data.rows.length > 0 && <tfoot><tr>{columns.map((c, i) => <td key={c.key} className={c.type === 'money' ? 'numeric' : ''}>{i === 0 ? 'TOTAL · ' + data.rows.length + ' records' : c.type === 'money' && c.key !== 'running' && c.total!==false ? money(sum(data.rows, r => r[c.key])) : c.type === 'number' ? sum(data.rows, r => r[c.key]) : c.key === 'running' ? money(data.rows.at(-1)?.running) : ''}</td>)}{actions && <td />}</tr></tfoot>}</table>{!data.rows.length && <Empty />}</div>{data.rows.length > size && <div className="pagination"><span>{page * size + 1}–{Math.min((page + 1) * size, data.rows.length)} of {data.rows.length} records</span><button disabled={page === 0} onClick={() => setPage(page - 1)}><ChevronLeft size={16} /> Previous</button><button disabled={(page + 1) * size >= data.rows.length} onClick={() => setPage(page + 1)}>Next <ChevronRight size={16} /></button></div>}</>;
+  return <><div className={'table-scroll ' + (compact ? 'compact' : '')} tabIndex={0} role="region" aria-label={data.title+' table'}><table><thead><tr>{columns.map(c => <th key={c.key} className={c.type === 'money' ? 'numeric' : ''}>{c.label}</th>)}{actions && <th>Actions</th>}</tr></thead><tbody>{rows.map((r, i) => <tr key={(r.id||r.imei||'row')+'|'+(r.account||'')+'|'+i} className={onRow ? 'clickable' : ''} onClick={() => onRow?.(r)}>{columns.map(c => <td key={c.key} className={(c.type === 'money' ? 'numeric ' : '') + (c.key === 'imei' || c.key === 'id' ? 'mono ' : '') + (c.key === 'cashIn' && r[c.key] > 0 ? 'positive ' : c.key === 'cashOut' && r[c.key] > 0 ? 'negative ' : '')}>{r[c.key] == null || r[c.key] === '' ? '—' : c.type === 'status' ? <Badge>{r[c.key]}</Badge> : c.type === 'money' ? money(r[c.key]) : r[c.key]}</td>)}{actions && <td>{actions(r)}</td>}</tr>)}</tbody>{!compact && data.rows.length > 0 && <tfoot><tr>{columns.map((c, i) => <td key={c.key} className={c.type === 'money' ? 'numeric' : ''}>{i === 0 ? 'TOTAL · ' + data.rows.length + ' records' : c.type === 'money' && c.key !== 'running' && c.total!==false ? money(sum(data.rows, r => r[c.key])) : c.type === 'number' && c.total!==false ? sum(data.rows, r => r[c.key]) : c.key === 'running' ? money(data.rows.at(-1)?.running) : ''}</td>)}{actions && <td />}</tr></tfoot>}</table>{!data.rows.length && <Empty />}</div>{data.rows.length > size && <div className="pagination"><span>{page * size + 1}–{Math.min((page + 1) * size, data.rows.length)} of {data.rows.length} records</span><button disabled={page === 0} onClick={() => setPage(page - 1)}><ChevronLeft size={16} /> Previous</button><button disabled={(page + 1) * size >= data.rows.length} onClick={() => setPage(page + 1)}>Next <ChevronRight size={16} /></button></div>}</>;
 }
 const DAILY_SECTION_NAMES=['BOX PACK STOCK','USED STOCK','PURCHASE','EXPENSE','BALANCE','TODAY TOTAL SALES'];
 function ReportWorksheet({sections,rowActions}){
@@ -665,13 +724,14 @@ function DailyReport({
   refresh,
   notify,
   closeDay,
+  beforeClose,
   rowActions
 }) {
   const [actual, setActual] = useState(''),
     [reason, setReason] = useState('');
   const m = report.metrics,
     closing = state.closings.find(c => c.business_date === to);
-  return <><div className="inline-note"><ArrowLeftRight size={17} /> Six sections side by side. Scroll horizontally to see the full worksheet. Status is reconstructed at the selected cutoff.</div><ReportWorksheet key={from+'|'+to} sections={report.sections} rowActions={rowActions}/><section className="panel daily-cashbook"><div className="panel-heading"><div><span className="eyebrow">THE FULL MONEY TRAIL</span><h2>Daily cashbook · Cash account</h2><p>Every actual cash receipt and payment, in chronological order.</p></div><Wallet size={25} /></div><DataTable data={report.cashbook} actions={rowActions}/></section><div className="reconcile-grid">{[['Opening cash', m.opening], ['Total cash in', m.cashIn], ['Total cash out', m.cashOut], ['Expected closing cash', m.closing], ['Gross profit', m.gross], ['Operating expenses', m.expenses], ['Net profit / loss', m.net]].map(([l, v]) => <div key={l}><small>{l}</small><strong className={v < 0 ? 'negative' : ''}>{money(v)}</strong></div>)}</div><section className="panel closing-panel"><div><h2>Physical cash reconciliation</h2><p>{closing ? 'Closing report saved. Reopen with a reason to make a correction.' : 'Count the cash drawer and compare it with the expected balance.'}</p></div><Field label="Actual physical cash (PKR)"><input type="number" min="0" step="0.01" value={actual} onChange={e => setActual(e.target.value)} placeholder={closing?.actual_cash ?? 'Enter counted cash'} /></Field><div><small>Cash difference</small><strong className={actual !== '' && +actual !== m.closing ? 'negative' : ''}>{actual === '' ? '—' : money(+actual - m.closing)}</strong></div><button className="primary" onClick={async () => {
+  return <><div className="inline-note"><ArrowLeftRight size={17} /> Six sections side by side. Scroll horizontally to see the full worksheet. Status is reconstructed at the selected cutoff.</div><ReportWorksheet key={from+'|'+to} sections={report.sections} rowActions={rowActions}/><section className="panel daily-cashbook"><div className="panel-heading"><div><span className="eyebrow">THE FULL MONEY TRAIL</span><h2>Daily cashbook · Cash account</h2><p>Every actual cash receipt and payment, in chronological order.</p></div><Wallet size={25} /></div><DataTable data={report.cashbook} actions={rowActions}/></section><div className="reconcile-grid">{[['Opening cash', m.opening], ['Total cash in', m.cashIn], ['Total cash out', m.cashOut], ['Expected closing cash', m.closing], ['Gross profit', m.gross], ['Operating expenses', m.expenses], ['Net profit / loss', m.net]].map(([l, v]) => <div key={l}><small>{l}</small><strong className={v < 0 ? 'negative' : ''}>{money(v)}</strong></div>)}</div><section className="panel closing-panel"><div><h2>Physical cash reconciliation</h2><a href="/CLOSING-STOCK-ADVANCES.md" target="_blank" rel="noreferrer">Closing & supplier advance guide</a><p>Count only physical Cash, excluding Bank/Easypaisa/JazzCash. Saving records the count and difference; it creates no sale, expense or cash movement.</p><p>{closing ? 'Closing report saved. Actual cash is your physical count. Reopen with a reason to correct the closing.' : 'Expected cash = previous cash + received − paid. Enter your count to compare, then Save daily closing. Automatic closing requires a separately configured scheduler.'}</p></div><Field label="Actual physical cash (PKR)"><input type="number" min="0" step="0.01" value={actual} onChange={e => setActual(e.target.value)} placeholder={closing?.actual_cash ?? 'Optional · leave blank if not counted'} /></Field><div><small>Cash difference</small><strong className={actual !== '' && +actual !== m.closing ? 'negative' : ''}>{actual === '' ? '—' : money(+actual - m.closing)}</strong></div><button className="primary" onClick={async () => {
         try {
           if (from !== to) throw Error('Select a single business date before saving or reopening a closing.');
           if (closing) {
@@ -701,6 +761,7 @@ function DailyReport({
             }));
             notify('Sample closing saved.');
           } else {
+            await beforeClose?.();
             await rpc('close_day', {
               d: to,
               actual: actual === '' ? null : +actual
@@ -724,6 +785,7 @@ function TransactionModal({
   notify,
   submit,
   onModel,
+  offlineEntry=false,
   unconfirmed
 }) {
   const stock = ['stock', 'used'].includes(module),
@@ -749,7 +811,7 @@ function TransactionModal({
       direction: 'RECEIVABLE',
       due_date: '',
       phone: '',
-      on_credit: false,
+      on_credit: false,advance_id:'',advance_amount:'',
       move_money: false,
       mode: 'new',
       cash_kind: 'advance',
@@ -789,6 +851,7 @@ function TransactionModal({
   }));
   const handset = state.handsets.find(h => h.imei === form.imei),
     balance = isSettle ? prefill : null;
+  const advances=state.obligations.filter(o=>o.direction==='RECEIVABLE'&&Number(o.amount)>Number(o.settled)&&state.events.some(e=>e.id===o.id&&e.kind==='balance'&&!e.reversed_by&&e.payload.move_money===true));
   useEffect(() => {
     scanner.current?.focus();
   }, []);
@@ -894,7 +957,7 @@ function TransactionModal({
     setSaving(true);
     scanSnapshot.current = f.imei;
     try {
-      if ((closedHours() || f.business_date !== businessDate()) && !f.date_confirmed) throw Error('Confirm the selected business date before saving.');
+      if ((offlineEntry || closedHours() || f.business_date !== businessDate()) && !f.date_confirmed) throw Error('Confirm the selected business date before saving.');
       let p = {
         business_date: f.business_date,
         date_confirmed: f.date_confirmed,
@@ -922,7 +985,8 @@ function TransactionModal({
           stock_type: module === 'used' ? 'USED' : 'BOX PACK',
           condition: f.condition,
           purchase_ref: f.purchase_ref,
-          on_credit: f.on_credit,
+          on_credit: f.advance_id?true:f.on_credit,
+          ...(f.advance_id?{advance_id:f.advance_id,advance_amount:Number(f.advance_amount)}:{}),
           title: f.title || `${f.brand} ${f.model} — ${module === 'used' ? 'Used' : 'Box-pack'} purchase`
         };
         if (f.mode === 'repeat' && !f.brand.trim()) throw Error('Choose a model before repeat scanning');
@@ -975,34 +1039,37 @@ function TransactionModal({
           ...p,
           kind: 'balance',
           amount: +f.amount,
-          direction: f.cash_kind === 'advance' ? 'RECEIVABLE' : 'PAYABLE',
+          direction: ['advance','supplier_advance'].includes(f.cash_kind) ? 'RECEIVABLE' : 'PAYABLE',
+          ...(f.cash_kind==='supplier_advance'?{purpose:'supplier_advance'}:{}),
           move_money: true,
-          title: f.title || (f.cash_kind === 'advance' ? 'Advance given' : 'Loan received')
+          title: f.title || (['advance','supplier_advance'].includes(f.cash_kind) ? 'Advance given' : 'Loan received')
         };
       }
       if (['expense', 'balance'].includes(p.kind) && !p.title.trim()) throw Error('Enter a title / reason');
       if (isPurchasePayment && (!paymentConfirmed || sum(p.payments,x=>x.amount)<=0)) throw Error('Add the actual payment and confirm it was made. Stock is already recorded.');
-      await submit(p);
+      const outcome=await submit(p);
       if (stock) {
         setFormStep(0);onModel(p);
         setCounts(c => ({
           ...c,
-          added: c.added + 1
+          added: c.added + (outcome?.queued?0:1),
+          queued:(c.queued||0)+(outcome?.queued?1:0)
         }));
         setMessage({
-          type: 'success',
-          text: `${f.imei} added once · ${f.brand} ${f.model} ${f.storage}`
+          type: outcome?.queued?'info':'success',
+          text: outcome?.queued?`${f.imei} retained on this device · awaiting cloud sync`:`${f.imei} added once · ${f.brand} ${f.model} ${f.storage}`
         });
         setForm(current => ({
           ...current,
-          imei: current.imei === scanSnapshot.current ? '' : current.imei
+          imei: current.imei === scanSnapshot.current ? '' : current.imei,
+          advance_id:'',advance_amount:''
         }));
         if (f.mode === 'new') setForm(current => ({
           ...current,
           mode: 'repeat'
         }));
       } else {
-        notify('Transaction confirmed. Stock, accounts and reports updated.');
+        notify(outcome?.queued?'Entry retained on this device. Awaiting cloud sync; confirmed reports have not changed.':'Transaction confirmed. Stock, accounts and reports updated.',outcome?.queued?'info':'success');
         if (!demo) await draft('delete');
         onClose();
       }
@@ -1026,7 +1093,7 @@ function TransactionModal({
   };
   const paymentsNeeded = stock || isSettle || ['sale', 'expense', 'cashbook','item_purchase'].includes(module) || module === 'balance' && form.move_money;
   const payTotal = sum(form.payments, p => p.amount),
-    value = isSettle ? balance.amount - balance.settled : +(stock ? form.cost : form.amount),
+    value = isSettle ? balance.amount - balance.settled : (stock?Math.max(0,Number(form.cost)-Number(form.advance_amount||0)):Number(form.amount)),
     unpaid = Math.round((value - payTotal) * 100) / 100;
   return <div className="modal-backdrop" onMouseDown={e => {
     if (e.target === e.currentTarget && !saving) onClose();
@@ -1055,10 +1122,10 @@ function TransactionModal({
                     });
                   }
                 }} />{stock && form.mode === 'new' && <button type="button" onClick={lookupIMEI} disabled={lookup}>{lookup ? <Loader2 className="spin" size={17} /> : <Search size={17} />} Lookup</button>}</div></Field>{!stock && handset && <div className="handset-preview"><div className="action-icon blue"><Smartphone /></div><div><strong>{handset.brand} {handset.model} · {handset.storage}</strong><small>{handset.stock_type} · Cost {money(handset.cost)} · IMEI {handset.imei}</small></div><Badge>{handset.status}</Badge></div>}</>}
- {stock && <><div className="form-grid"><Field label="Brand"><input required readOnly={form.mode === 'repeat'} value={form.brand} onChange={e => set('brand', e.target.value)} placeholder="e.g. Samsung" /></Field><Field label="Model"><input required readOnly={form.mode === 'repeat'} value={form.model} onChange={e => set('model', e.target.value)} placeholder="e.g. Galaxy A07" /></Field><Field label="Storage"><input required list="storage-list" value={form.storage} onChange={e => set('storage', e.target.value)} /><datalist id="storage-list">{['32GB', '64GB', '128GB', '256GB', '512GB', '1TB'].map(x => <option key={x}>{x}</option>)}</datalist></Field><Field label="Purchase cost · PKR"><input required type="number" min="0.01" step="0.01" value={form.cost} onChange={e => set('cost', e.target.value)} /></Field><Field label="Supplier / seller" hint={form.on_credit && unpaid > 0 ? "Required for the remaining supplier payable" : "Optional when no supplier balance is created"}><input required={form.on_credit && unpaid > 0} value={form.party} onChange={e => set('party', e.target.value)} placeholder={form.on_credit && unpaid > 0 ? 'Enter supplier / seller name' : 'Optional'} /></Field>{module === 'used' && <Field label="Condition"><select value={form.condition} onChange={e => set('condition', e.target.value)}>{['','Excellent', 'Good', 'Fair', 'Needs repair'].map(x => <option key={x} value={x}>{x||'Not specified'}</option>)}</select></Field>}</div><label className="checkbox"><input type="checkbox" checked={form.on_credit} onChange={e => set('on_credit', e.target.checked)} /> Record unpaid cost as a supplier payable</label><div className="scan-counters" hidden={!Object.values(counts).some(x=>x>0)}>{[['Scanned', counts.scanned], ['Added', counts.added], ['Duplicate', counts.duplicates], ['Errors', counts.errors]].filter(([,value])=>value>0).map(([l, v]) => <div key={l}><strong>{v}</strong><span>{l}</span></div>)}</div></>}
- {cash && <><Field label="Movement type"><select value={form.cash_kind} onChange={e => set('cash_kind', e.target.value)}><option value="advance">Cash out — recoverable advance / loan given</option><option value="loan">Cash in — loan received (payable)</option><option value="transfer">Transfer between payment accounts</option><option value="opening">Owner capital contribution — not sales revenue</option></select></Field><div className="inline-note">Pay an existing supplier or recover an existing balance through Balance Report → Receive / pay. Enter sales and expenses in their own screens.</div>{form.cash_kind === 'transfer' && <div className="form-grid"><Field label="From account"><select value={form.from_account} onChange={e => set('from_account', e.target.value)}>{ACCOUNTS.map(a => <option key={a}>{a}</option>)}</select></Field><Field label="To account"><select value={form.to_account} onChange={e => set('to_account', e.target.value)}>{ACCOUNTS.map(a => <option key={a}>{a}</option>)}</select></Field></div>}</>}
+ {stock && <><div className="form-grid"><Field label="Brand"><input required readOnly={form.mode === 'repeat'} value={form.brand} onChange={e => set('brand', e.target.value)} placeholder="e.g. Samsung" /></Field><Field label="Model"><input required readOnly={form.mode === 'repeat'} value={form.model} onChange={e => set('model', e.target.value)} placeholder="e.g. Galaxy A07" /></Field><Field label="Storage"><input required list="storage-list" value={form.storage} onChange={e => set('storage', e.target.value)} /><datalist id="storage-list">{['32GB', '64GB', '128GB', '256GB', '512GB', '1TB'].map(x => <option key={x}>{x}</option>)}</datalist></Field><Field label="Purchase cost · PKR"><input required type="number" min="0.01" step="0.01" value={form.cost} onChange={e => set('cost', e.target.value)} /></Field><Field label="Supplier / seller" hint={form.on_credit && unpaid > 0 ? "Required for the remaining supplier payable" : "Optional when no supplier balance is created"}><input required={form.on_credit && unpaid > 0} readOnly={!!form.advance_id} value={form.party} onChange={e => set('party', e.target.value)} placeholder={form.on_credit && unpaid > 0 ? 'Enter supplier / seller name' : 'Optional'} /></Field>{module === 'used' && <Field label="Condition"><select value={form.condition} onChange={e => set('condition', e.target.value)}>{['','Excellent', 'Good', 'Fair', 'Needs repair'].map(x => <option key={x} value={x}>{x||'Not specified'}</option>)}</select></Field>}</div>{state.launch?.supplier_advances_available&&advances.length>0&&<div className="form-grid advance-fields"><Field label="Apply earlier supplier advance"><select value={form.advance_id} onChange={e=>{const a=advances.find(x=>x.id===e.target.value);setForm(f=>({...f,advance_id:a?.id||'',advance_amount:a?String(Math.min(Number(a.amount)-Number(a.settled),Math.max(0,Number(f.cost)-sum(f.payments,x=>x.amount)))):'',...(a?{party:a.party,on_credit:true}:{})}));}}><option value="">No earlier advance</option>{advances.map(a=><option key={a.id} value={a.id}>{a.party} · {a.title} · {money(Number(a.amount)-Number(a.settled))}</option>)}</select></Field>{form.advance_id&&<Field label="Advance applied · PKR" hint="Already paid earlier; no new Cash Out"><input type="number" min="0.01" step="0.01" required value={form.advance_amount} onChange={e=>set('advance_amount',e.target.value)}/></Field>}</div>}<label className="checkbox"><input type="checkbox" checked={form.on_credit} disabled={!!form.advance_id} onChange={e => set('on_credit', e.target.checked)} /> Record unpaid cost as a supplier payable</label><div className="scan-counters" hidden={!Object.values(counts).some(x=>x>0)}>{[['Scanned', counts.scanned], ['Added', counts.added], ['Queued', counts.queued||0], ['Duplicate', counts.duplicates], ['Errors', counts.errors]].filter(([,value])=>value>0).map(([l, v]) => <div key={l}><strong>{v}</strong><span>{l}</span></div>)}</div></>}
+ {cash && <><Field label="Movement type"><select value={form.cash_kind} onChange={e => set('cash_kind', e.target.value)}><option value="supplier_advance">Supplier advance — paid before stock arrives</option><option value="advance">Cash out — recoverable advance / loan given</option><option value="loan">Cash in — loan received (payable)</option><option value="transfer">Transfer between payment accounts</option><option value="opening">Owner capital contribution — not sales revenue</option></select></Field><div className="inline-note">Pay an existing supplier or recover an existing balance through Balance Report → Receive / pay. Enter sales and expenses in their own screens.</div>{form.cash_kind === 'transfer' && <div className="form-grid"><Field label="From account"><select value={form.from_account} onChange={e => set('from_account', e.target.value)}>{ACCOUNTS.map(a => <option key={a}>{a}</option>)}</select></Field><Field label="To account"><select value={form.to_account} onChange={e => set('to_account', e.target.value)}>{ACCOUNTS.map(a => <option key={a}>{a}</option>)}</select></Field></div>}</>}
  {isSettle && <div className="balance-highlight"><small>{isPurchasePayment ? 'Existing purchase' : balance.direction} · {balance.party || balance.imei || 'Supplier not recorded'}</small><h2>{money(balance.amount - balance.settled)}</h2><p>{balance.title} · Remaining amount</p></div>}
- {!stock && <div className="form-grid">{!isSettle && <Field label={module === 'pending' ? 'Expected sale price · optional' : 'Amount · PKR'}><input type="number" min="0.01" step="0.01" readOnly={module==='item_purchase'} required={module !== 'pending'} value={module === 'pending' ? form.expected : form.amount} onChange={e => set(module === 'pending' ? 'expected' : 'amount', e.target.value)} /></Field>}{!isSettle && <Field label={module === 'sale' ? 'Customer / party' : module === 'pending' ? 'Receiving shopkeeper' : 'Person / party'}><input required={module === 'pending' || module === 'balance' || (module==='item_purchase'&&form.on_credit) || cash && ['advance', 'loan'].includes(form.cash_kind)} value={form.party} onChange={e => set('party', e.target.value)} placeholder={module === 'sale' ? 'Required for credit; optional for paid sale' : 'Name / shop name'} /></Field>}{!['sale', 'pending', 'settle', 'purchase_payment'].includes(module) && <Field label="Title / reason"><input required value={form.title} onChange={e => set('title', e.target.value)} placeholder="What is this transaction for?" /></Field>}{module === 'expense' && <Field label="Expense category"><select value={form.category} onChange={e => set('category', e.target.value)}>{['Rent', 'Refreshments', 'Electricity', 'Generator fuel', 'Generator service', 'Salaries', 'Delivery', 'Repairs', 'Other'].map(c => <option key={c}>{c}</option>)}</select></Field>}{module === 'balance' && <Field label="Balance type"><select value={form.direction} onChange={e => set('direction', e.target.value)}><option>RECEIVABLE</option><option>PAYABLE</option></select></Field>}</div>}
+ {!stock && <div className="form-grid">{!isSettle && <Field label={module === 'pending' ? 'Expected sale price · optional' : 'Amount · PKR'}><input type="number" min="0.01" step="0.01" readOnly={module==='item_purchase'} required={module !== 'pending'} value={module === 'pending' ? form.expected : form.amount} onChange={e => set(module === 'pending' ? 'expected' : 'amount', e.target.value)} /></Field>}{!isSettle && <Field label={module === 'sale' ? 'Customer / party' : module === 'pending' ? 'Receiving shopkeeper' : 'Person / party'}><input required={module === 'pending' || module === 'balance' || (module==='item_purchase'&&form.on_credit) || cash && ['advance','supplier_advance', 'loan'].includes(form.cash_kind)} value={form.party} onChange={e => set('party', e.target.value)} placeholder={module === 'sale' ? 'Required for credit; optional for paid sale' : 'Name / shop name'} /></Field>}{!['sale', 'pending', 'settle', 'purchase_payment'].includes(module) && <Field label="Title / reason"><input required value={form.title} onChange={e => set('title', e.target.value)} placeholder="What is this transaction for?" /></Field>}{module === 'expense' && <Field label="Expense category"><select value={form.category} onChange={e => set('category', e.target.value)}>{['Rent', 'Refreshments', 'Electricity', 'Generator fuel', 'Generator service', 'Salaries', 'Delivery', 'Repairs', 'Other'].map(c => <option key={c}>{c}</option>)}</select></Field>}{module === 'balance' && <Field label="Balance type"><select value={form.direction} onChange={e => set('direction', e.target.value)}><option>RECEIVABLE</option><option>PAYABLE</option></select></Field>}</div>}
  {module==='item_purchase'&&<><div className="form-grid"><Field label="Quantity"><input type="number" min="1" step="1" value={form.quantity} onChange={e=>setForm(f=>({...f,quantity:e.target.value,amount:String(Math.round(+e.target.value*+f.unit_cost*100)/100)}))}/></Field><Field label="Unit cost · PKR"><input type="number" min="0.01" step="0.01" value={form.unit_cost} onChange={e=>setForm(f=>({...f,unit_cost:e.target.value,amount:String(Math.round(+e.target.value*+f.quantity*100)/100)}))}/></Field></div><label className="checkbox"><input type="checkbox" checked={form.on_credit} onChange={e=>set('on_credit',e.target.checked)}/> Record unpaid purchase as supplier payable</label><div className="inline-note">For chargers, covers, cables and other resale inventory. Business-consumption items belong in Expense.</div></>}{module === 'balance' && <label className="checkbox"><input type="checkbox" checked={form.move_money} onChange={e => setForm(f => ({
               ...f,
               move_money: e.target.checked,
@@ -1066,7 +1133,7 @@ function TransactionModal({
             }))} /> Money actually moves now ({form.direction === 'RECEIVABLE' ? 'advance given' : 'loan received'}). Otherwise record an existing opening balance.</label>}
  {module === 'sale' && handset && form.amount && <div className="sale-result"><span>IMEI-linked gross profit</span><strong className={+form.amount - handset.cost < 0 ? 'negative' : 'positive'}>{money(+form.amount - handset.cost)}</strong></div>}
  </div><div className="entry-side"><div className="entry-pane entry-payment" data-step="1" hidden={compactForm&&formStep!==1}>
- {!paymentsNeeded&&<p>No payment is recorded for this entry.</p>}{paymentsNeeded && !(cash && form.cash_kind === 'transfer') && <section className="payment-section"><h3>Actual payment {module === 'sale' ? 'received' : 'confirmed'}</h3><p>{module === 'sale' ? 'Leave empty for a full credit sale. Add multiple accounts for split payment.' : 'Adding stock does not move money. Add only payments that actually happened.'}</p><div className="payment-entry"><select aria-label="Payment account" value={payAccount} onChange={e => setPayAccount(e.target.value)}>{ACCOUNTS.map(a => <option key={a}>{a}</option>)}</select><input aria-label="Payment amount" type="number" min="0.01" step="0.01" value={payAmount} placeholder="Amount · PKR" onChange={e => setPayAmount(e.target.value)} /><button type="button" className="secondary" onClick={() => {
+ {!paymentsNeeded&&<p>No payment is recorded for this entry.</p>}{paymentsNeeded && !(cash && form.cash_kind === 'transfer') && <section className="payment-section"><h3>{form.advance_id?'New payment today (if any)':'Actual payment '+(module==='sale'?'received':'confirmed')}</h3><p>{module === 'sale' ? 'Leave empty for a full credit sale. Add multiple accounts for split payment.' : 'Adding stock does not move money. Add only payments that actually happened.'}</p><div className="payment-entry"><select aria-label="Payment account" value={payAccount} onChange={e => setPayAccount(e.target.value)}>{ACCOUNTS.map(a => <option key={a}>{a}</option>)}</select><input aria-label="Payment amount" type="number" min="0.01" step="0.01" value={payAmount} placeholder="Amount · PKR" onChange={e => setPayAmount(e.target.value)} /><button type="button" className="secondary" onClick={() => {
                 if (!(Number(payAmount) > 0)) return;
                 const found = form.payments.find(p => p.account === payAccount);
                 set('payments', found ? form.payments.map(p => p.account === payAccount ? {
@@ -1080,15 +1147,15 @@ function TransactionModal({
               }}><Plus size={17} /> Add</button><button type="button" className="text-button" onClick={() => set('payments', [{
                 account: payAccount,
                 amount: value
-              }])} disabled={!(value > 0)}>Pay full</button></div>{form.payments.map((p, i) => <div className="payment-line" key={p.account}><span><CheckCircle2 size={15} />{p.account}</span><b>{money(p.amount)}</b><button className="icon-button" type="button" aria-label="Remove payment" onClick={() => set('payments', form.payments.filter((_, n) => n !== i))}><X size={15} /></button></div>)}<div className="payment-total"><span>Payment total <b>{money(payTotal)}</b></span></div></section>}
+              }])} disabled={!(value > 0)}>Pay full</button></div>{form.payments.map((p, i) => <div className="payment-line" key={p.account}><span><CheckCircle2 size={15} />{p.account}</span><b>{money(p.amount)}</b><button className="icon-button" type="button" aria-label="Remove payment" onClick={() => set('payments', form.payments.filter((_, n) => n !== i))}><X size={15} /></button></div>)}<div className="payment-total"><span>New payment <b>{money(payTotal)}</b>{form.advance_id&&<> · Earlier advance <b>{money(form.advance_amount)}</b></>}</span></div></section>}
  </div><div className="entry-pane entry-confirmation" data-step="2" hidden={compactForm&&formStep!==2}><div className="form-grid"><Field label="Business date"><input required type="date" value={form.business_date} onChange={e => {
                 set('business_date', e.target.value);
                 set('date_confirmed', false);
-              }} /></Field></div>{(closedHours() || form.business_date !== businessDate()) && <label className="checkbox date-confirm"><input type="checkbox" checked={form.date_confirmed} onChange={e => set('date_confirmed', e.target.checked)} /> I confirm this transaction belongs to {formatDate(form.business_date)}. The shop is closed or the date was changed.</label>}
+              }} /></Field></div>{(offlineEntry || closedHours() || form.business_date !== businessDate()) && <label className="checkbox date-confirm"><input type="checkbox" checked={form.date_confirmed} onChange={e => set('date_confirmed', e.target.checked)} /> I confirm this transaction belongs to {formatDate(form.business_date)}. Confirm the business date before posting or retaining this entry.</label>}
  {isPurchasePayment && <label className="checkbox purchase-payment-confirm"><input type="checkbox" checked={paymentConfirmed} onChange={e=>setPaymentConfirmed(e.target.checked)}/>I confirm this payment actually happened from the selected account(s). Stock is already recorded.</label>}
  {module === 'sale' && <label className="checkbox sale-confirm"><input type="checkbox" checked={saleConfirmed} onChange={e => setSaleConfirmed(e.target.checked)} /> Confirm sale of IMEI {form.imei || '…'} for {money(form.amount)}. This posts revenue and marks the handset sold.</label>}
 
- </div></div> {message && <div role="status" className={'form-message ' + message.type}><AlertCircle size={17} /><div>{message.text}{stock&&message.type==='error'&&<p><a href="/IMEI-SETUP.md" target="_blank" rel="noreferrer">Lookup setup & troubleshooting</a></p>}</div></div>}</div><div className="modal-footer"><span><ShieldCheck size={15} />{demo ? 'Sample entry · not cloud saved' : 'Success appears after database commit'}</span><button type="button" className="secondary" disabled={saving} onClick={onClose}>Close</button>{compactForm&&formStep>0&&<button type="button" className="secondary" onClick={()=>setFormStep(x=>x-1)}>Back</button>}{compactForm&&formStep<2?<button key="next-step" type="button" className="primary" onClick={nextStep}>Next</button>:<button key="save-entry" className="primary" disabled={saving || !!unconfirmed} type="submit">{saving ? <Loader2 className="spin" size={17} /> : <Check size={17} />} {saving ? 'Confirming…' : stock ? 'Save handset' : module === 'sale' ? 'Confirm sale' : 'Save transaction'}</button>}</div></form></section></div>;
+ </div></div> {message && <div role="status" className={'form-message ' + message.type}><AlertCircle size={17} /><div>{message.text}{stock&&message.type==='error'&&<p><a href="/IMEI-SETUP.md" target="_blank" rel="noreferrer">Lookup setup & troubleshooting</a></p>}</div></div>}</div><div className="modal-footer"><span><ShieldCheck size={15} />{demo ? 'Sample entry · not cloud saved' : offlineEntry?'Device only · awaiting cloud sync':'Success appears after database commit'}</span><button type="button" className="secondary" disabled={saving} onClick={onClose}>Close</button>{compactForm&&formStep>0&&<button type="button" className="secondary" onClick={()=>setFormStep(x=>x-1)}>Back</button>}{compactForm&&formStep<2?<button key="next-step" type="button" className="primary" onClick={nextStep}>Next</button>:<button key="save-entry" className="primary" disabled={saving || !!unconfirmed} type="submit">{saving ? <Loader2 className="spin" size={17} /> : <Check size={17} />} {saving ? 'Confirming…' : offlineEntry ? (stock?'Queue handset':'Queue transaction') : stock ? 'Save handset' : module === 'sale' ? 'Confirm sale' : 'Save transaction'}</button>}</div></form></section></div>;
 }
 function SettingsPage({
   demo,
@@ -1115,7 +1182,7 @@ function SettingsPage({
           if (install) {
             await install.prompt();
           } else notify('In Chrome, use the address-bar install icon or menu → Cast, save and share → Install page as app.');
-        }}><Download size={17} /> Install on Chromebook</button></section></div><div className="inline-note">Internet is required for business transactions. No offline sale or stock is reported as saved. Read the deployment and acceptance guides before production use.</div></>;
+        }}><Download size={17} /> Install on Chromebook</button></section></div><div className="inline-note">Offline entries are retained in this browser until the server confirms them. Initial sign-in, corrections, opening setup and IMEI API lookup require internet. Export the device queue before clearing site data or changing device.</div></>;
 }
 function BackupPage({
   state,
