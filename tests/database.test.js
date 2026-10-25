@@ -44,8 +44,8 @@ test('PostgreSQL atomic accounting and required business scenarios', async t => 
     assert.equal(s.handsets.length, 10);
     assert.equal(new Set(s.handsets.map(h => h.imei)).size, 10);
     assert.deepEqual(groupPhones(s.handsets)[0].variants, {
-      '64GB': 7,
-      '128GB': 3
+      '64 GB': 7,
+      '128 GB': 3
     });
     assert.equal(s.movements.length, 0);
     assert.equal(sum(s.journal.filter(j => j.account === 'Inventory'), j => j.amount), 370000);

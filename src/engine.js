@@ -138,6 +138,7 @@ export function applyDemo(input, p, id = crypto.randomUUID(), at = new Date().to
         if (!p.brand?.trim() || !p.model?.trim() || !p.storage?.trim() || n <= 0) throw Error('Brand, model, storage and positive cost are required');
         const paid = pay(-1);
         if (paid > n) throw Error('Payment exceeds cost');
+        if(p.owner_funded&&(paid||p.on_credit||p.advance_id))throw Error('Owner-funded stock cannot use shop money or supplier credit');
         s.handsets.push({
           ...p,
           cost: n,
@@ -149,7 +150,7 @@ export function applyDemo(input, p, id = crypto.randomUUID(), at = new Date().to
         if (p.on_credit) {
           obligation('PAYABLE', n - paid);
           j('Payable', -(n - paid));
-        } else j('Opening equity / unallocated acquisition', -(n - paid));
+        } else j(p.owner_funded?'Owner funded inventory':'Opening equity / unallocated acquisition', -(n - paid));
         break;
       }
     case 'sale':
@@ -215,6 +216,10 @@ export function applyDemo(input, p, id = crypto.randomUUID(), at = new Date().to
         j(o.direction === 'RECEIVABLE' ? 'Receivable' : 'Payable', o.direction === 'RECEIVABLE' ? -paid : paid);
         break;
       }
+    case 'money': {
+      if(n<=0||!['IN','OUT'].includes(p.direction)||!p.party?.trim())throw Error('Choose direction, person and a positive amount');
+      const sign=p.direction==='IN'?1:-1;if(pay(sign)!==n)throw Error('Actual payment must equal the entry amount');j('Owner equity / other non-trading movements',-sign*n);break;
+    }
     case 'opening':
       {
         if (pay(1) !== n || n <= 0) throw Error('Opening amount mismatch');

@@ -1,6 +1,8 @@
 import { clock, sum, money, getMetrics, businessDate, effectiveMovements } from './engine.js';
+import {normalizeStorage} from './storage.js';
+import {MONEY_REPORT,moneyReport} from './money.js';
 import {editValues} from './stock-edits.js';
-export const REPORTS = ['Daily Report', 'Stock Report', 'Sale Report', 'Used Stock Report', 'Pending Report', 'Balance Report', 'Expense Report', 'Purchase Report', 'Cashbook Report'];
+export const REPORTS = ['Daily Report', 'Stock Report', 'Sale Report', 'Used Stock Report', 'Pending Report', 'Expense Report', MONEY_REPORT];
 export const col = (key, label, type = 'text') => ({
   key,
   label,
@@ -30,7 +32,7 @@ export function historicalPhones(s, to) {
       acquired_event: e.id,
       date: e.business_date,
       time: clock(e.occurred_at),
-      qty: 1,entry_origin:p.entry_origin||'PURCHASE'
+      qty: 1,funding:p.owner_funded?'Owner Funded':p.on_credit?'Supplier Credit':'Shop / historical',entry_origin:p.entry_origin||'PURCHASE'
     });else if (e.kind === 'stock_edit') {
       for (const target of p.targets || []) {const edited=rows.get(target.imei);if(edited)Object.assign(edited,p.changes,{last_edit_event:e.id});}
     }else if (h && e.kind === 'pending') {
@@ -56,9 +58,18 @@ export function historicalPhones(s, to) {
       }
     }
   }
-  return [...rows.values()];
+  return [...rows.values()].filter(h=>h.status!=='REVERSED').map(h=>({...h,storage:normalizeStorage(h.storage)}));
 }
 export function reportData(s, name, from = '', to = '9999-12-31', opts = {}) {
+  if(opts.operational){
+    const report=reportData(s,name,from,to,{...opts,operational:false});
+    const events=new Map(s.events.map(e=>[e.id,e]));
+    const hidden=new Set(s.events.filter(e=>e.reversed_by&&events.get(e.reversed_by)?.business_date<=to&&['amend','remove'].includes(events.get(events.get(e.reversed_by)?.payload.correction_group)?.kind)).map(e=>e.id));
+    const keep=row=>{const e=events.get(row.id||row.acquired_event);return !hidden.has(e?.id)&&!(e?.kind==='reverse'&&e.payload.correction_group)&&!(e?.kind==='remove');};
+    if(report.sections)return {...report,sections:report.sections.map(t=>({...t,rows:t.rows.filter(keep)})),cashbook:{...report.cashbook,rows:report.cashbook.rows.filter(keep)}};
+    return {...report,rows:report.rows.filter(keep)};
+  }
+  if(name===MONEY_REPORT)return moneyReport(s,from,to,opts);
   if (to === '9999-12-31') to = businessDate();
   const all = s.events.filter(e => e.business_date <= to),
     inPeriod = e => e.business_date >= from && e.business_date <= to,
@@ -75,7 +86,7 @@ export function reportData(s, name, from = '', to = '9999-12-31', opts = {}) {
     }),
     active = selected.filter(e => !reversed(e));
   const added = type => phones.filter(h => h.stock_type === type && h.date >= from && h.date <= to && h.status !== 'REVERSED' && (type==='USED'||h.entry_origin!=='OPENING'));
-  if (name === 'Stock Report' || name === 'Used Stock Report') return table(name, [...dateCols, ...phoneCols, quantity, cost, col('asking_price','Expected selling price','money'), col('sale', 'Sale value', 'money'), status, col('pending_party', 'Pending party'),col('entry_origin','Entry type')], opts.current ? phones.filter(h => h.stock_type === (name==='Used Stock Report'?'USED':'BOX PACK') && h.status === 'AVAILABLE') : added(name === 'Used Stock Report' ? 'USED' : 'BOX PACK'));
+  if (name === 'Stock Report' || name === 'Used Stock Report') return table(name, [...dateCols, ...phoneCols, quantity, cost, col('asking_price','Expected selling price','money'), col('sale', 'Sale value', 'money'), status,col('funding','Funding'), col('pending_party', 'Pending party'),col('entry_origin','Entry type')], opts.current ? phones.filter(h => h.stock_type === (name==='Used Stock Report'?'USED':'BOX PACK') && h.status === 'AVAILABLE') : added(name === 'Used Stock Report' ? 'USED' : 'BOX PACK'));
   if (name === 'Sale Report') {
     const rows = selected.filter(e => e.kind === 'sale' || e.kind === 'reverse' && event(e.payload.event_id)?.kind === 'sale').map(e => {
       const reversal = e.kind === 'reverse',
@@ -123,7 +134,7 @@ export function reportData(s, name, from = '', to = '9999-12-31', opts = {}) {
         handset=source.kind==='stock'?phone(source.payload.imei):null,
         purchaseCost=handset?.acquired_event===source.id?Number(handset.cost):+(source.payload.amount||source.payload.cost);
       const cashPaid = sum(source.payload.payments || [], p => p.amount) + sum(all.filter(x => x.kind === 'settle' && x.payload.balance_id === source.id && !reversed(x)), x => sum(x.payload.payments, p => p.amount));
-      const advanceApplied=Number(source.payload.advance_amount||0),paid=cashPaid+advanceApplied;
+      const advanceApplied=Number(source.payload.advance_amount||0),ownerPaid=source.payload.owner_funded?purchaseCost:0,paid=cashPaid+advanceApplied+ownerPaid;
       return {
         ...base(source),
         ...(handset?Object.fromEntries(['brand','model','storage','color','purchase_ref'].map(k=>[k,handset[k]])):{}),
@@ -233,7 +244,7 @@ export function groupPhones(rows) {
     };
     g.rows.push(h);
     g.value += +h.cost;
-    g.variants[h.storage] = (g.variants[h.storage] || 0) + 1;
+    const storage=normalizeStorage(h.storage);g.variants[storage] = (g.variants[storage] || 0) + 1;
     map.set(key, g);
   }
   return [...map.values()].sort((a, b) => a.key.localeCompare(b.key));

@@ -1,6 +1,6 @@
 import {validIMEI,ACCOUNTS,sum} from './engine.js';
 import {transactionPartyError} from './transaction-validation.js';
-export const QUEUE_KINDS=new Set(['stock','sale','expense','pending','restock','balance','settle','transfer','item_purchase']);
+export const QUEUE_KINDS=new Set(['stock','sale','expense','pending','restock','balance','settle','transfer','item_purchase','money']);
 export function isConnectionError(e){return !e?.code||/^(NETWORK|TIMEOUT)$/.test(e.code)||/fetch|network|timeout|abort|connection/i.test(e.message||'');}
 export function validateQueued(p,s,rows){
  if(!QUEUE_KINDS.has(p.kind))throw Error('Editing, removal, opening balances and account corrections require a confirmed internet connection.');
@@ -17,10 +17,12 @@ export function validateQueued(p,s,rows){
   if(p.kind==='restock'&&h?.status!=='PENDING')throw Error('Select a pending handset from the last confirmed stock.');
  }
  const n=Number(p.amount??p.cost??0);if(!Number.isFinite(n)||n<0||Math.abs(Math.round(n*100)-n*100)>0.00001)throw Error('Enter a valid amount with at most two decimals');
- if(['stock','sale','expense','balance','transfer','item_purchase'].includes(p.kind)&&n<=0)throw Error('Enter a positive amount');
+ if(['stock','sale','expense','balance','transfer','item_purchase','money'].includes(p.kind)&&n<=0)throw Error('Enter a positive amount');
  if(p.kind==='stock'&&(!p.brand?.trim()||!p.model?.trim()||!p.storage?.trim()))throw Error('Brand, model and storage are required');
  const accounts=new Set();for(const x of p.payments||[]){if(!ACCOUNTS.includes(x.account)||accounts.has(x.account)||!Number.isFinite(+x.amount)||+x.amount<=0||Math.abs(Math.round(+x.amount*100)-+x.amount*100)>0.00001)throw Error('Use one positive payment per account with at most two decimals');accounts.add(x.account);}
  const paid=sum(p.payments||[],x=>x.amount);
+ if(p.kind==='money'&&(!['IN','OUT'].includes(p.direction)||!p.party?.trim()||paid!==n))throw Error('Check person, direction and actual payment amount');
+ if(p.owner_funded&&(p.kind!=='stock'||paid||p.on_credit||p.advance_id))throw Error('Owner-funded stock cannot use shop cash or supplier credit');
  if(p.advance_id){
   if(p.kind!=='stock'||!s.launch?.supplier_advances_available)throw Error('Enable the supplier-advance database update before applying an advance');
   const a=s.obligations.find(o=>o.id===p.advance_id),v=Number(p.advance_amount),used=sum(rows.filter(r=>r.payload.advance_id===p.advance_id),r=>r.payload.advance_amount);

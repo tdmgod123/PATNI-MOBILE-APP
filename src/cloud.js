@@ -1,3 +1,4 @@
+import {userError} from './user-errors';
 import { createClient } from '@supabase/supabase-js';
 import {safePublicKey,safeSupabaseUrl} from './public-config';
 import {transactionPartyError} from './transaction-validation';
@@ -23,7 +24,7 @@ export async function rpc(name, args = {}, {timeoutMs=15000} = {}) {
   if (error) {
     const message = /obligations_party_check/.test(error.message || '')
       ? transactionPartyError(args.p) || 'Enter the party name for the unpaid balance. This transaction was not saved.'
-      : error.message;
+      : userError(error);
     throw Object.assign(Error(message),{code:error.code});
   }
   return data;
