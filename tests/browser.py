@@ -1,4 +1,4 @@
-"""Run against npm run dev using Python Playwright. Requires installed Chromium.
+"""Run against npm run dev:training using Python Playwright. Requires installed Chromium.
 PLAYWRIGHT_BROWSERS_PATH=/workspace/.browser-cache python3 tests/browser.py
 """
 import json,os,re
@@ -22,12 +22,15 @@ with sync_playwright() as p:
  page.locator('.action-card').filter(has=page.get_by_role('heading',name='STOCK IN',exact=True)).click()
  page.get_by_label('Brand',exact=True).fill('Samsung')
  page.get_by_label('Model',exact=True).fill('Galaxy A07')
- page.get_by_label('Storage',exact=True).fill('64GB')
+ page.get_by_label('Storage',exact=True).select_option('64 GB')
  page.get_by_label('Purchase cost · PKR',exact=True).fill('37000')
+ page.get_by_label('Supplier / seller',exact=True).fill('Training supplier')
+ check=page.locator('.date-confirm input')
+ if check.count() and check.is_visible():check.check()
  page.get_by_role('button',name='REPEAT MODEL',exact=True).click()
  scan=page.locator('.scan-input input')
  for i in range(700,710):
-  if i==707:page.get_by_label('Storage',exact=True).fill('128GB')
+  if i==707:page.get_by_label('Storage',exact=True).select_option('128 GB')
   scan.fill(imei(i));scan.press('Enter')
   expect(page.locator('.scan-counters > div').nth(1).locator('strong')).to_have_text(str(i-699))
  scan.fill(imei(700));scan.press('Tab')
@@ -35,8 +38,8 @@ with sync_playwright() as p:
  expect(page.locator('.scan-counters > div').nth(2).locator('strong')).to_have_text('1')
  page.get_by_role('button',name='Close form',exact=True).click()
  page.locator('.global-search input').fill('Samsung Galaxy A07')
- expect(page.locator('.search-results')).to_contain_text('64GB')
- expect(page.locator('.search-results')).to_contain_text('128GB')
+ expect(page.locator('.search-results')).to_contain_text('64 GB')
+ expect(page.locator('.search-results')).to_contain_text('128 GB')
  page.locator('.global-search input').fill('')
  page.locator('.action-card').filter(has=page.get_by_role('heading',name='SALE',exact=True)).click()
  scan=page.locator('.scan-input input');scan.fill(imei(700));scan.press('Enter')
@@ -44,15 +47,20 @@ with sync_playwright() as p:
  page.get_by_label('Amount · PKR',exact=True).fill('40000')
  page.get_by_role('button',name='Pay full',exact=True).click()
  page.locator('.sale-confirm input').check()
+ check=page.locator('.date-confirm input')
+ if check.count() and check.is_visible():check.check()
  page.get_by_role('button',name='Confirm sale',exact=True).click()
  expect(page.locator('.transaction-modal')).to_have_count(0)
  # Open every other operational screen.
- for key in ['USED STOCK IN','PENDING','BALANCE','EXPENSE','CASHBOOK']:
+ for key in ['USED STOCK IN','PENDING','EXPENSE']:
   page.locator('.action-card').filter(has=page.get_by_role('heading',name=key,exact=True)).click()
   expect(page.locator('.transaction-modal')).to_be_visible()
   page.get_by_role('button',name='Close form',exact=True).click()
+ page.locator('.action-card').filter(has=page.get_by_role('heading',name='MONEY ENTRY',exact=True)).click()
+ expect(page.get_by_role('dialog',name='Money Entry',exact=True)).to_be_visible()
+ page.get_by_role('button',name='Close',exact=True).click()
  # Every dedicated report renders without JavaScript errors.
- for report in ['Daily Report','Stock Report','Sale Report','Used Stock Report','Pending Report','Balance Report','Expense Report','Purchase Report','Cashbook Report']:
+ for report in ['Daily Report','Stock Report','Sale Report','Used Stock Report','Pending Report','Expense Report','Money In / Money Out Report']:
   page.locator('.sidebar').get_by_role('button',name=report,exact=True).click()
   expect(page.get_by_role('heading',name=report,exact=True).first).to_be_visible()
   if report=='Daily Report':expect(page.locator('.worksheet-section')).to_have_count(6)
@@ -80,10 +88,10 @@ with sync_playwright() as p:
  mobile=browser.new_page(viewport={'width':390,'height':844},is_mobile=True,device_scale_factor=1)
  mobile.goto(os.getenv('APP_URL','http://localhost:5173/'),wait_until='networkidle')
  assert mobile.locator('body').evaluate('(e)=>e.scrollWidth')<=390
- expect(mobile.locator('.action-card')).to_have_count(8)
+ expect(mobile.locator('.action-card')).to_have_count(6)
  mobile.screenshot(path='artifacts/mobile.png',full_page=True)
  mobile.context.set_offline(True)
- expect(mobile.locator('.warning-banner').filter(has_text='Internet disconnected')).to_be_visible()
+ expect(mobile.locator('.warning-banner').filter(has_text='Offline. New entries stay on this device')).to_be_visible()
  if os.getenv('TEST_PWA')=='1':
   mobile.context.set_offline(False)
   mobile.evaluate('navigator.serviceWorker.ready')
@@ -91,5 +99,5 @@ with sync_playwright() as p:
   mobile.context.set_offline(True)
   mobile.reload(wait_until='domcontentloaded')
   expect(mobile.get_by_role('heading',name='Your shop, at a glance.')).to_be_visible()
- Path('artifacts/browser-results.json').write_text(json.dumps({'browser':'Chromium','repeatScans':10,'duplicateRejected':True,'salePosted':True,'reportsRendered':9,'exportsDownloaded':['xlsx','pdf'],'mobileWidth':390,'manualRestore':True,'errors':errors},indent=2))
- browser.close();print('Browser checks passed: 10 scans, duplicate rejection, sale, all modules, 9 reports, XLSX/PDF, mobile layout, offline notice.')
+ Path('artifacts/browser-results.json').write_text(json.dumps({'browser':'Chromium','repeatScans':10,'duplicateRejected':True,'salePosted':True,'reportsRendered':7,'exportsDownloaded':['xlsx','pdf'],'mobileWidth':390,'manualRestore':True,'errors':errors},indent=2))
+ browser.close();print('Browser checks passed: 10 scans, duplicate rejection, sale, all modules, 7 reports, XLSX/PDF, mobile layout, offline notice.')

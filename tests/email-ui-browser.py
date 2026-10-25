@@ -49,7 +49,7 @@ with sync_playwright() as p:
  page.get_by_label('Email login code',exact=True).fill('123456')
  page.get_by_role('button',name='Verify code and sign in',exact=True).click()
  expect(page.get_by_role('heading',name='Start your shop workspace',exact=True)).to_be_visible()
- assert page.locator('.action-card').count()==8
+ assert page.locator('.action-card').count()==6
  assert 'PRODUCTION LAUNCH CHECKS' not in page.locator('body').inner_text()
  page.reload(wait_until='networkidle')
  expect(page.get_by_role('heading',name='Start your shop workspace',exact=True)).to_be_visible()

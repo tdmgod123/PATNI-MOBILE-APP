@@ -1,6 +1,6 @@
 import {sum,money} from './engine.js';
 export function download(blob,name){const u=URL.createObjectURL(blob);const a=document.createElement('a');a.href=u;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(u),3000)}
-function flatten(r){return r.sections?[...r.sections,r.cashbook,{title:'Daily reconciliation',totals:false,columns:[{key:'label',label:'Measure'},{key:'value',label:'PKR',type:'money',total:false}],rows:Object.entries(r.metrics).filter(([k])=>['opening','cashIn','cashOut','closing','sales','cost','gross','expenses','net','actual_cash','cash_difference'].includes(k)).map(([label,value])=>({label,value}))}]:[r]}
+function flatten(r){if(r.moneyTables)return r.moneyTables;return r.sections?[...r.sections,r.cashbook,{title:'Daily reconciliation',totals:false,columns:[{key:'label',label:'Measure'},{key:'value',label:'PKR',type:'money',total:false}],rows:Object.entries(r.metrics).filter(([k])=>['opening','cashIn','cashOut','closing','sales','cost','gross','expenses','net','actual_cash','cash_difference'].includes(k)).map(([label,value])=>({label,value}))}]:[r]}
 const totalValue=(t,c)=>c.key==='running'?t.rows.at(-1)?.running:!['money','number'].includes(c.type)||c.total===false?null:sum(t.rows,r=>r[c.key]);
 const cellText=(value,c)=>value==null||value===''?'—':c.type==='money'?money(value):String(value);
 export async function excelBuffer(report,period){
