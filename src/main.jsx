@@ -15,6 +15,7 @@ import {EntryCorrection,WalletCorrection,entrySource} from './EntryCorrection';
 import {ReportEntryActions} from './ReportEntryActions';
 import { LookupConnection } from './LookupConnection';
 import { lookupError } from './lookup';
+import {addActualPayment,assertPaymentAdded,hasPendingPayment} from './payment-entry';
 import {transactionPartyError,canReviewUnpaidStock,pendingStockDraft} from './transaction-validation';
 import { download, exportReport } from './exports';
 import './styles.css';
@@ -825,13 +826,13 @@ function TransactionModal({
     }),
     [saleConfirmed, setSaleConfirmed] = useState(false),
     [paymentConfirmed, setPaymentConfirmed] = useState(false),
-    [payAccount, setPayAccount] = useState('Cash'),
-    [payAmount, setPayAmount] = useState(''),
+    [payAccount, setPayAccount] = useState(initial?.payment_entry?.account||'Cash'),
+    [payAmount, setPayAmount] = useState(initial?.payment_entry?.amount??''),
     [formStep,setFormStep]=useState(0),
     [compactForm,setCompactForm]=useState(()=>window.matchMedia('(max-width:700px), (max-height:620px)').matches);
   const formElement=useRef(null);
   useEffect(()=>{const q=window.matchMedia('(max-width:700px), (max-height:620px)'),change=()=>setCompactForm(q.matches);q.addEventListener('change',change);return()=>q.removeEventListener('change',change)},[]);
-  const nextStep=()=>{const pane=formElement.current?.querySelector('[data-step="'+formStep+'"]');const invalid=[...(pane?.querySelectorAll('input,select,textarea')||[])].find(input=>!input.checkValidity());if(invalid){invalid.reportValidity();return;}setFormStep(x=>Math.min(2,x+1));};
+  const nextStep=()=>{if(module==='sale'&&formStep===1){try{assertPaymentAdded(payAmount)}catch(error){setMessage({type:'error',text:error.message});return;}}const pane=formElement.current?.querySelector('[data-step="'+formStep+'"]');const invalid=[...(pane?.querySelectorAll('input,select,textarea')||[])].find(input=>!input.checkValidity());if(invalid){invalid.reportValidity();return;}setFormStep(x=>Math.min(2,x+1));};
   const scanner = useRef(null),
     saveLock = useRef(false),
     pendingForm = useRef(form),
@@ -846,7 +847,9 @@ function TransactionModal({
   useEffect(() => {
     scanner.current?.focus();
   }, []);
-  useEffect(()=>{if(module==='sale'){setForm(f=>({...f,amount:handset?.asking_price?String(handset.asking_price):''}));setSaleConfirmed(false)}},[module,handset?.imei]);
+  const restoredSaleIMEI=useRef(initial?.imei||null);
+  useEffect(()=>{if(module==='sale'){if(restoredSaleIMEI.current&&restoredSaleIMEI.current===handset?.imei){restoredSaleIMEI.current=null;return;}setForm(f=>({...f,amount:handset?.asking_price?String(handset.asking_price):''}));setSaleConfirmed(false)}},[module,handset?.imei]);
+  useEffect(()=>{if(module==='sale')setSaleConfirmed(false)},[module,form.amount,form.payments,payAmount,payAccount]);
   useEffect(() => {
     pendingForm.current = form;
     if (demo || unconfirmed) return;
@@ -855,13 +858,13 @@ function TransactionModal({
       ledger_epoch: state.launch?.ledger_epoch || null,
       module,
       prefill,
-      form
+      form:{...form,payment_entry:{account:payAccount,amount:payAmount}}
     }).catch(e => setMessage({
       type: 'error',
       text: 'Draft could not be retained: ' + e.message
     })), 300);
     return () => clearTimeout(t);
-  }, [form, demo, unconfirmed, state.launch?.ledger_epoch]);
+  }, [form, payAccount, payAmount, demo, unconfirmed, state.launch?.ledger_epoch]);
   const lookupIMEI = async () => {
     if (!validIMEI(form.imei)) {
       setMessage({
@@ -950,6 +953,7 @@ function TransactionModal({
     scanSnapshot.current = f.imei;
     try {
       if ((offlineEntry || closedHours() || f.business_date !== businessDate()) && !f.date_confirmed) throw Error('Confirm the selected business date before saving.');
+      if(module==='sale')assertPaymentAdded(payAmount);
       let p = {
         business_date: f.business_date,
         date_confirmed: f.date_confirmed,
@@ -1118,27 +1122,15 @@ function TransactionModal({
             }))} /> Money actually moves now ({form.direction === 'RECEIVABLE' ? 'advance given' : 'loan received'}). Otherwise record an existing opening balance.</label>}
  {module === 'sale' && handset && form.amount && <div className="sale-result"><span>IMEI-linked gross profit</span><strong className={+form.amount - handset.cost < 0 ? 'negative' : 'positive'}>{money(+form.amount - handset.cost)}</strong></div>}
  </div><div className="entry-side"><div className="entry-pane entry-payment" data-step="1" hidden={compactForm&&formStep!==1}>
- {!paymentsNeeded&&<p>No payment is recorded for this entry.</p>}{paymentsNeeded && !(cash && form.cash_kind === 'transfer') && <section className="payment-section"><h3>{form.advance_id?'New payment today (if any)':'Actual payment '+(module==='sale'?'received':'confirmed')}</h3><p>{module === 'sale' ? 'Leave empty for a full credit sale. Add multiple accounts for split payment.' : 'Adding stock does not move money. Add only payments that actually happened.'}</p><div className="payment-entry"><select aria-label="Payment account" value={payAccount} onChange={e => setPayAccount(e.target.value)}>{ACCOUNTS.map(a => <option key={a}>{a}</option>)}</select><input aria-label="Payment amount" type="number" min="0.01" step="0.01" value={payAmount} placeholder="Amount · PKR" onChange={e => setPayAmount(e.target.value)} /><button type="button" className="secondary" onClick={() => {
-                if (!(Number(payAmount) > 0)) return;
-                const found = form.payments.find(p => p.account === payAccount);
-                set('payments', found ? form.payments.map(p => p.account === payAccount ? {
-                  ...p,
-                  amount: +p.amount + +payAmount
-                } : p) : [...form.payments, {
-                  account: payAccount,
-                  amount: +payAmount
-                }]);
-                setPayAmount('');
-              }}><Plus size={17} /> Add</button><button type="button" className="text-button" onClick={() => set('payments', [{
-                account: payAccount,
-                amount: value
-              }])} disabled={!(value > 0)}>Pay full</button></div>{form.payments.map((p, i) => <div className="payment-line" key={p.account}><span><CheckCircle2 size={15} />{p.account}</span><b>{money(p.amount)}</b><button className="icon-button" type="button" aria-label="Remove payment" onClick={() => set('payments', form.payments.filter((_, n) => n !== i))}><X size={15} /></button></div>)}<div className="payment-total"><span>New payment <b>{money(payTotal)}</b>{form.advance_id&&<> · Earlier advance <b>{money(form.advance_amount)}</b></>}</span></div></section>}
+ {!paymentsNeeded&&<p>No payment is recorded for this entry.</p>}{paymentsNeeded && !(cash && form.cash_kind === 'transfer') && <section className="payment-section"><h3>{form.advance_id?'New payment today (if any)':'Actual payment '+(module==='sale'?'received':'confirmed')}</h3><p>{module === 'sale' ? 'Enter the actual amount and click Add. Only added payments are saved. Leave empty for a full credit sale.' : 'Adding stock does not move money. Add only payments that actually happened.'}</p><div className="payment-entry"><select aria-label="Payment account" value={payAccount} onChange={e => setPayAccount(e.target.value)}>{ACCOUNTS.map(a => <option key={a}>{a}</option>)}</select><input aria-label="Payment amount" type="number" min="0.01" step="0.01" value={payAmount} placeholder="Amount · PKR" onChange={e => setPayAmount(e.target.value)} /><button type="button" className="secondary" onClick={() => {
+                try{const payments=addActualPayment(form.payments,payAccount,payAmount,value);pendingForm.current={...form,payments};set('payments',payments);setPayAmount('');setMessage(null)}catch(error){setMessage({type:'error',text:error.message})}
+              }}><Plus size={17} /> Add</button><button type="button" className="text-button" onClick={() => {const payments=[{account:payAccount,amount:value}];pendingForm.current={...form,payments};set('payments',payments);setPayAmount('');setMessage(null)}} disabled={!(value > 0)}>Pay full</button></div>{form.payments.map((p, i) => <div className="payment-line" key={p.account}><span><CheckCircle2 size={15} />{p.account}</span><b>{money(p.amount)}</b><button className="icon-button" type="button" aria-label="Remove payment" onClick={() => set('payments', form.payments.filter((_, n) => n !== i))}><X size={15} /></button></div>)}<div className="payment-total"><span>New payment <b>{money(payTotal)}</b>{form.advance_id&&<> · Earlier advance <b>{money(form.advance_amount)}</b></>}</span>{module==='sale'&&<span>Money to Collect <b><output aria-label="Outstanding after sale">{money(unpaid)}</output></b></span>}</div>{module==='sale'&&hasPendingPayment(payAmount)&&<p role="alert" className="inline-note">Payment amount is not added yet. Click Add before confirming the sale.</p>}</section>}
  </div><div className="entry-pane entry-confirmation" data-step="2" hidden={compactForm&&formStep!==2}><div className="form-grid"><Field label="Business date"><input required type="date" value={form.business_date} onChange={e => {
                 set('business_date', e.target.value);
                 set('date_confirmed', false);
               }} /></Field></div>{(offlineEntry || closedHours() || form.business_date !== businessDate()) && <label className="checkbox date-confirm"><input type="checkbox" checked={form.date_confirmed} onChange={e => set('date_confirmed', e.target.checked)} /> I confirm this transaction belongs to {formatDate(form.business_date)}. Confirm the business date before posting or retaining this entry.</label>}
  {isPurchasePayment && <label className="checkbox purchase-payment-confirm"><input type="checkbox" checked={paymentConfirmed} onChange={e=>setPaymentConfirmed(e.target.checked)}/>I confirm this payment actually happened from the selected account(s). Stock is already recorded.</label>}
- {module === 'sale' && <label className="checkbox sale-confirm"><input type="checkbox" checked={saleConfirmed} onChange={e => setSaleConfirmed(e.target.checked)} /> Confirm sale of IMEI {form.imei || '…'} for {money(form.amount)}. This posts revenue and marks the handset sold.</label>}
+ {module === 'sale' && <label className="checkbox sale-confirm"><input type="checkbox" checked={saleConfirmed} onChange={e => setSaleConfirmed(e.target.checked)} /> Confirm sale of IMEI {form.imei || '…'} for {money(form.amount)}. Added payment {money(payTotal)} · Money to Collect {money(unpaid)}. This posts revenue and marks the handset sold.</label>}
 
  </div></div> {message && <div role="status" className={'form-message ' + message.type}><AlertCircle size={17} /><div>{message.text}{stock&&message.type==='error'&&<p><a href="/IMEI-SETUP.md" target="_blank" rel="noreferrer">Lookup setup & troubleshooting</a></p>}</div></div>}</div><div className="modal-footer"><span><ShieldCheck size={15} />{demo ? 'Sample entry · not cloud saved' : offlineEntry?'Device only · awaiting cloud sync':'Success appears after database commit'}</span><button type="button" className="secondary" disabled={saving} onClick={onClose}>Close</button>{compactForm&&formStep>0&&<button type="button" className="secondary" onClick={()=>setFormStep(x=>x-1)}>Back</button>}{compactForm&&formStep<2?<button key="next-step" type="button" className="primary" onClick={nextStep}>Next</button>:<button key="save-entry" className="primary" disabled={saving || !!unconfirmed} type="submit">{saving ? <Loader2 className="spin" size={17} /> : <Check size={17} />} {saving ? 'Confirming…' : offlineEntry ? (stock?'Queue handset':'Queue transaction') : stock ? 'Save handset' : module === 'sale' ? 'Confirm sale' : 'Save transaction'}</button>}</div></form></section></div>;
 }
