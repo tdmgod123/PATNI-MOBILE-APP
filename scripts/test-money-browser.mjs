@@ -7,7 +7,7 @@ async function ready(url){for(let i=0;i<100;i++){try{if((await fetch(url)).ok)re
 async function stop(p){if(p.exitCode!==null)return;await new Promise(resolve=>{p.once('exit',resolve);p.kill('SIGTERM');});}
 try{
  const vite=launch('node',['node_modules/vite/bin/vite.js','--host','127.0.0.1','--port','4188','--strictPort']);await ready(env.QA_URL);
- for(const file of ['tests/money-ui-browser.py','tests/outstanding-ui-browser.py','tests/clean-start-ui-browser.py']){
+ for(const file of ['tests/money-ui-browser.py','tests/outstanding-ui-browser.py','tests/partial-sale-ui-browser.py','tests/clean-start-ui-browser.py']){
   const fixture=launch('node',['tests/money-fixture.mjs']);await ready(env.MONEY_FIXTURE_URL+'/fixture/info');
   const test=launch('python',[file]);const code=await new Promise((resolve,reject)=>{test.once('error',reject);test.once('exit',resolve);});await stop(fixture);if(code!==0)throw Error(file+' exited '+code);
  }

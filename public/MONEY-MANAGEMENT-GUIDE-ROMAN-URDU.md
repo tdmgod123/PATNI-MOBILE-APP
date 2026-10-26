@@ -29,7 +29,7 @@ USED STOCK IN mein condition, supplier/seller, actual cost aur storage likhen. J
 
 ## 4. Full aur partial sale
 
-SALE kholen, available/pending phone ka IMEI scan karen, sale amount aur customer likhen. Full payment waqai mili ho to Pay full; partial ho to Payment amount mein amount likh kar Add dabayen. Sirf input mein number likhne se payment save nahi hoti. Added payment line ko zaroor dekhen. Split payments ke liye alag accounts add kar sakte hain.
+SALE kholen, available/pending phone ka IMEI scan karen, sale amount aur customer likhen. Full payment waqai mili ho to Pay full; partial ho to Payment amount mein amount likh kar Add dabayen. Sirf input mein number likhne se payment save nahi hoti. Add dabana lazmi hai; unadded amount ho to Confirm sale ya mobile Next ab rukega. Added payment aur Money to Collect ka total check karen. Pending input aur payment method draft recovery mein bhi retain hote hain. Split payments ke liye alag accounts add kar sakte hain.
 
 Rs. 30,000 ki sale par Cash Rs. 25,000 Add karen. Sale confirm karne par phone SOLD, sale Rs. 30,000, actual receipt Rs. 25,000 aur customer ka Rs. 5,000 outstanding hoga. Outstanding customer ka naam lazmi hai. Baqi paisa lene ke liye doosri sale na banayen.
 
