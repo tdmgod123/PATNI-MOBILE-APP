@@ -206,6 +206,11 @@ export function applyDemo(input, p, id = crypto.randomUUID(), at = new Date().to
         } else j('Opening equity', p.direction === 'RECEIVABLE' ? -n : n);
         break;
       }
+    case 'settle_batch': {
+      if(!p.allocations?.length||new Set(p.allocations.map(a=>a.balance_id)).size!==p.allocations.length||sum(p.allocations,a=>a.amount)!==n)throw Error('Invalid allocations');
+      for(const a of p.allocations){const o=s.obligations.find(o=>o.id===a.balance_id);if(!o||o.party.toLowerCase()!==p.party.toLowerCase()||o.direction!==(p.direction==='IN'?'RECEIVABLE':'PAYABLE')||a.amount<=0||a.amount>o.amount-o.settled)throw Error('Payment exceeds outstanding amount or mismatched person');o.settled+=a.amount;}
+      if(pay(p.direction==='IN'?1:-1)!==n)throw Error('Payment amount mismatch');j(p.direction==='IN'?'Receivable':'Payable',p.direction==='IN'?-n:n);break;
+    }
     case 'settle':
       {
         const o = s.obligations.find(o => o.id === p.balance_id);
@@ -282,20 +287,23 @@ export function applyDemo(input, p, id = crypto.randomUUID(), at = new Date().to
 }
 // Net a correction's undo/replacement by account; original audit rows stay intact.
 export function effectiveMovements(s){
- const events=new Map(s.events.map(e=>[e.id,e])),groups=new Map(),result=[],replacements=new Map(s.events.filter(e=>e.payload.correction_group&&!['reverse','restock'].includes(e.kind)).map(e=>[e.payload.correction_group,e]));
- for(const m of s.movements){const e=events.get(m.event_id),parent=events.get(e?.payload.correction_group);
-  if(!parent){result.push(m);continue;}
-  const key=parent.id+'|'+m.account;let group=groups.get(key);
-  if(!group){const replacement=replacements.get(parent.id);group={...m,id:key,event_id:parent.id,source_event:replacement?.id,amount:0,party:parent.payload.replacement?.party||m.party,title:'Correction: '+parent.payload.reason,opening:true};groups.set(key,group);}
+ const events=new Map(s.events.map(e=>[e.id,e])),groups=new Map();
+ const root=e=>{const seen=new Set();while(e?.payload.correction_group&&!seen.has(e.id)){seen.add(e.id);const parent=events.get(e.payload.correction_group),original=events.get(parent?.payload.event_id);if(!original)break;e=original;}return e;};
+ for(const m of s.movements){const e=events.get(m.event_id);if(!e)continue;const r=root(e),parent=events.get(e.payload.correction_group),id=parent?(r.business_date===e.business_date?r.id:parent.id):e.id,key=id+'|'+m.account;
+  let group=groups.get(key);if(!group){group={...m,id:key,event_id:id,amount:0,opening:true};groups.set(key,group);}
+  if(e.payload.correction_group&&!['reverse','restock'].includes(e.kind)){group.source_event=e.id;group.party=e.payload.party||m.party;group.title=e.payload.title||m.title;}
   group.amount=Math.round((group.amount+Number(m.amount))*100)/100;group.opening=group.opening&&!!m.opening;
  }
- return [...result,...[...groups.values()].filter(m=>m.amount!==0)];
+ return [...groups.values()].filter(m=>m.amount!==0);
 }
 // Signed net sales always include audited reversals; expose their components clearly.
 export function salesActivity(s,from='',to='9999-12-31'){
- const ids=new Set(s.events.filter(e=>e.business_date>=from&&e.business_date<=to).map(e=>e.id));
- const revenue=s.journal.filter(j=>ids.has(j.event_id)&&j.account==='Revenue');
- const grossSales=-sum(revenue.filter(j=>j.amount<0),j=>j.amount)||0,returns=sum(revenue.filter(j=>j.amount>0),j=>j.amount);
+ const events=new Map(s.events.map(e=>[e.id,e])),groups=new Map();
+ for(const j of s.journal){if(j.account!=='Revenue')continue;const e=events.get(j.event_id);if(!e||e.business_date<from||e.business_date>to)continue;
+  let root=e;const seen=new Set();while(root.payload.correction_group&&!seen.has(root.id)){seen.add(root.id);const parent=events.get(root.payload.correction_group),previous=events.get(parent?.payload.event_id);if(!previous)break;root=previous;}
+  const key=root.id+'|'+e.business_date;groups.set(key,(groups.get(key)||0)+Number(j.amount));
+ }
+ const revenue=[...groups.values()],grossSales=-sum(revenue.filter(n=>n<0))||0,returns=sum(revenue.filter(n=>n>0));
  return {grossSales,returns,netSales:Math.round((grossSales-returns)*100)/100};
 }
 export function getMetrics(s, from = '', to = '9999-12-31') {
@@ -422,3 +430,12 @@ export function seedDemo() {
   }, '18:15');
   return s;
 }
+
+const balanceIndexes=new WeakMap();
+export function activeBalanceId(state,id){
+ let index=balanceIndexes.get(state);if(!index){index={events:new Map(state.events.map(e=>[e.id,e])),children:new Map(state.events.filter(e=>e.payload.correction_group&&!['reverse','restock'].includes(e.kind)).map(e=>[e.payload.correction_group,e.id])),resolved:new Map()};balanceIndexes.set(state,index);}
+ if(index.resolved.has(id))return index.resolved.get(id);const original=id,seen=new Set();
+ while(!seen.has(id)){seen.add(id);const undo=index.events.get(index.events.get(id)?.reversed_by),parent=index.events.get(undo?.payload.correction_group);if(parent?.kind!=='amend')break;const next=index.children.get(parent.id);if(!next)break;id=next;}
+ index.resolved.set(original,id);return id;
+}
+export function allocatedAmount(state,event,id){if(event.reversed_by)return 0;const allocations=event.kind==='settle_batch'?event.payload.allocations:event.kind==='settle'?[{balance_id:event.payload.balance_id,amount:sum(event.payload.payments||[],p=>p.amount)}]:[];return sum(allocations||[],a=>activeBalanceId(state,a.balance_id)===id?a.amount:0);}

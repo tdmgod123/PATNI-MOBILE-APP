@@ -9,3 +9,7 @@
   from = "/*"
   to = "/index.html"
   status = 200
+
+# Preview builds use separate public staging settings through a safe wrapper.
+[context.deploy-preview]
+  command = "node scripts/build-preview.mjs"

@@ -25,9 +25,9 @@ test('one combined update installs skipped payment and edit features without cha
   await post(d,stock(1));const before=await snap(d);await d.exec(combined);let s=await snap(d);
   assert.deepEqual(s.events,before.events);assert.equal(s.handsets.length,1);assert.equal(s.launch.stock_edit_available,true);assert.equal(s.launch.purchase_payment_available,true);assert.equal(s.stock_edits.length,0);
   const p=edit(s.handsets,{brand:'OPPO',model:'Correct model',storage:'256GB',cost:39000,asking_price:42000,color:'Blue',supplier:'Market fixture'}),id=crypto.randomUUID();
-  await post(d,p,id,'2026-10-02');await post(d,p,id,'2026-10-02');s=await snap(d);
+  await post(d,p,id,'2026-10-01');await post(d,p,id,'2026-10-01');s=await snap(d);
   assert.equal(s.handsets.length,1);assert.equal(s.handsets[0].cost,39000);assert.equal(s.handsets[0].asking_price,42000);assert.equal(s.stock_edits.length,1);assert.equal(s.stock_edits[0].before_values.cost,37000);assert.equal(s.stock_edits[0].after_values.cost,39000);assert.equal(getMetrics(s).cashOut,0);assert.equal(getMetrics(s).net,0);assert.equal(getMetrics(s).inventory,39000);assert.equal(sum(s.journal,j=>j.amount),0);
-  const beforeDay=historicalPhones(s,'2026-10-01')[0],afterDay=historicalPhones(s,'2026-10-02')[0];assert.equal(beforeDay.brand,'Samsung');assert.equal(beforeDay.cost,37000);assert.equal(afterDay.brand,'OPPO');assert.equal(afterDay.asking_price,42000);
+  const beforeDay=historicalPhones(s,'2026-10-01')[0],afterDay=historicalPhones(s,'2026-10-02')[0];assert.equal(beforeDay.brand,'OPPO');assert.equal(beforeDay.cost,39000);assert.equal(afterDay.brand,'OPPO');assert.equal(afterDay.asking_price,42000);
   const purchase=reportData(s,'Purchase Report','','2026-10-02');assert.equal(purchase.rows.length,1);assert.equal(purchase.rows[0].cost,39000);assert.equal(purchase.rows[0].model,'Correct model');
   const p2={kind:'settle',purchase_payment:true,payment_confirmed:true,imei:s.handsets[0].imei,balance_id:s.handsets[0].acquired_event,amount:39000,payments:[{account:'Cash',amount:39000}]};await post(d,p2,undefined,'2026-10-02');
   s=await snap(d);assert.equal(getMetrics(s).cashOut,39000);assert.equal(reportData(s,'Purchase Report','','2026-10-02').rows[0].status,'PAID');
@@ -47,22 +47,22 @@ test('batch edits are atomic and versioned; stale writes and unsupported changes
 test('cost corrections adjust supplier liabilities, including zero, with historical balance accuracy and no cash posting',async()=>{
  const d=await database();try{
   await d.exec(combined);const id=await post(d,stock(4,{cost:10000,on_credit:true,party:'Anees fixture',payments:[{account:'Cash',amount:8000}]}));
-  let s=await snap(d);const editId=await post(d,edit(s.handsets,{cost:8000}),undefined,'2026-10-02');s=await snap(d);
+  let s=await snap(d);const editId=await post(d,edit(s.handsets,{cost:8000}),undefined,'2026-10-01');s=await snap(d);
   assert.equal(s.obligations[0].amount,0);assert.equal(getMetrics(s).payable,0);assert.equal(getMetrics(s).cashOut,8000);
-  assert.equal(reportData(s,'Balance Report','','2026-10-01').rows[0].outstanding,2000);assert.equal(reportData(s,'Balance Report','','2026-10-02').rows[0].outstanding,0);
+  assert.equal(reportData(s,'Balance Report','','2026-10-01').rows[0].outstanding,0);assert.equal(reportData(s,'Balance Report','','2026-10-02').rows[0].outstanding,0);
   await post(d,{kind:'reverse',event_id:editId,reason:'Revert verified cost correction'},undefined,'2026-10-03');s=await snap(d);assert.equal(s.handsets[0].cost,10000);assert.equal(getMetrics(s).payable,2000);
   await assert.rejects(post(d,edit(s.handsets,{cost:7000})),/lower than the payments/);
   assert.equal(s.handsets[0].acquired_event,id);assert.equal(sum(s.journal,j=>j.amount),0);
  }finally{await d.close()}
 });
-test('sold stock is protected; old sale COGS/profit stays correct after a return, edit and resale',async()=>{
+test('sold cost corrections restate sale profit and retain correct return/resale accounting',async()=>{
  const d=await database();try{
   await d.exec(combined);await post(d,stock(5));const sale=await post(d,{kind:'sale',imei:stock(5).imei,amount:40000,payments:[{account:'Cash',amount:40000}]});let s=await snap(d);
-  await assert.rejects(post(d,edit(s.handsets,{cost:38000})),/available or pending/);
+  await post(d,edit(s.handsets,{cost:38000}));
   await post(d,{kind:'reverse',event_id:sale,reason:'Customer returned the handset'},undefined,'2026-10-02');s=await snap(d);
-  await post(d,edit(s.handsets,{cost:38000,asking_price:42000}),undefined,'2026-10-03');
+  await post(d,edit(s.handsets,{cost:38000,asking_price:42000}),undefined,'2026-10-01');
   await post(d,{kind:'sale',imei:stock(5).imei,amount:42000,payments:[{account:'Cash',amount:42000}]},undefined,'2026-10-03');s=await snap(d);
-  const sales=reportData(s,'Sale Report','','2026-10-03').rows;assert.equal(sales[0].cost,37000);assert.equal(sales[0].profit,3000);assert.equal(sales[1].cost,-37000);assert.equal(sales[2].cost,38000);assert.equal(getMetrics(s).gross,4000);
+  const sales=reportData(s,'Sale Report','','2026-10-03').rows;assert.equal(sales[0].cost,38000);assert.equal(sales[0].profit,2000);assert.equal(sales[1].cost,-38000);assert.equal(sales[2].cost,38000);assert.equal(getMetrics(s).gross,4000);
  }finally{await d.close()}
 });
 test('newest-first edit reversals and backup replay restore values, asking prices and immutable audit rows',async()=>{

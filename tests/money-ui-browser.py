@@ -11,7 +11,7 @@ backend=os.getenv('MONEY_FIXTURE_URL','http://127.0.0.1:4185')
 uid='19191919-1919-4919-8919-191919191919';token=part({'alg':'HS256','typ':'JWT'})+'.'+part({'sub':uid,'exp':int(time.time())+3600,'role':'authenticated'})+'.fixture-only'
 session={'access_token':token,'refresh_token':'fixture-only','expires_in':3600,'expires_at':int(time.time())+3600,'token_type':'bearer','user':{'id':uid,'email':'owner@example.com','app_metadata':{'provider':'email'},'user_metadata':{}}}
 with sync_playwright() as p:
- b=p.chromium.launch(executable_path='/usr/bin/chromium',headless=True,args=['--no-sandbox']);context=b.new_context(viewport={'width':1440,'height':1000});context.add_init_script('localStorage.setItem("sb-staging-fixture-auth-token",'+json.dumps(json.dumps(session))+')')
+ b=p.chromium.launch(executable_path=os.getenv('CHROMIUM_PATH','/usr/bin/chromium'),headless=True,args=['--no-sandbox']);context=b.new_context(viewport={'width':1440,'height':1000});context.add_init_script('localStorage.setItem("sb-staging-fixture-auth-token",'+json.dumps(json.dumps(session))+')')
  def route(r):
   if '/functions/v1/tac-lookup' in r.request.url:r.fulfill(status=200,content_type='application/json',body=json.dumps({'brand':'OPPO','model':'A6','source':'local fixture'}));return
   if '/rest/v1/rpc/' in r.request.url:r.fulfill(response=r.fetch(url=backend+'/rpc/'+r.request.url.rsplit('/',1)[-1]));return
