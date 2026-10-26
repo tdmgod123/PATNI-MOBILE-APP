@@ -3,9 +3,9 @@ import { createRoot } from 'react-dom/client';
 import { Smartphone, LayoutDashboard, CalendarDays, Package, ShoppingBag, RefreshCw, Clock3, Wallet, Receipt, ArrowDownLeft, ArrowUpRight, BookOpen, Settings, Database, Search, ChevronRight, ChevronDown, Menu, X, Plus, Check, CheckCircle2, AlertCircle, ArrowRight, ScanLine, Cloud, ShieldCheck, Download, FileSpreadsheet, FileText, Folder, LogOut, Loader2, ArrowLeftRight, ExternalLink, ChevronLeft, History, Lock, WifiOff } from 'lucide-react';
 import { ACCOUNTS, money, sum, businessDate, closedHours, shiftDate, clock, validIMEI, emptyState, seedDemo, applyDemo, getMetrics, salesActivity } from './engine';
 import { REPORTS, reportData, groupPhones, col } from './reports';
-import { configured, supabase, rpc, draft, syncBookEpoch, projectKey, rememberedSession } from './cloud';
+import { configured, supabase, reviewOnly, rpc, draft, syncBookEpoch, projectKey, rememberedSession } from './cloud';
 import { watchCloudRefresh } from './cloud-refresh';
-import {deviceScope,readOutbox,changeOutbox,cacheSnapshot,cachedSnapshot,clearSnapshot,deviceRecord,retainDeviceStorage} from './offline-store';
+import {deviceScope,readOutbox,changeOutbox,cacheSnapshot,cachedSnapshot,clearSnapshot,deviceRecord,retainDeviceStorage,retireOutbox} from './offline-store';
 import {appendQueued,drainOutbox,isConnectionError,QUEUE_KINDS} from './outbox';
 import {OfflineQueue} from './OfflineQueue';
 import { OwnerLogin } from './OwnerLogin';
@@ -146,7 +146,8 @@ function App() {
       const epochChanged = await syncBookEpoch(s.launch.ledger_epoch);
       if (epochChanged || (stateRef.current.launch && stateRef.current.launch.ledger_epoch !== s.launch.ledger_epoch)) {
         setModal(null);setUnconfirmed(null);setRecovery(null);setHistory(null);setStockEditSetup(null);
-        setQuery('');setFolder(null);setPage('Dashboard');
+        setQuery('');setFolder(null);setPage('Dashboard');setLastModel(null);
+        if(selectedScope){await deviceRecord('last-model:'+selectedScope,()=>undefined);setQueue(await retireOutbox(selectedScope,s.launch.ledger_epoch));}
         notify('Shop records were reset. Start a fresh stock entry; old test requests have been cleared.');
       }
       stateRef.current = s;
@@ -239,7 +240,7 @@ function App() {
       const selectedScope=deviceScope(projectKey,session.user.id),cached=await cachedSnapshot(selectedScope);
       if(cancelled)return;
       if(cached){stateRef.current=cached.snapshot;setState(cached.snapshot);setAuthorized(true);setCachedAt(cached.at);setSync('Cached records · not live');}
-      const model=await deviceRecord('last-model:'+selectedScope);if(model)setLastModel(model);
+      const model=await deviceRecord('last-model:'+selectedScope);if(model&&model.ledger_epoch===cached?.snapshot?.launch?.ledger_epoch)setLastModel(model);
       const mode=!!(await deviceRecord('offline-mode:'+selectedScope));if(cancelled)return;setWorkingOffline(mode);await reloadQueue();
       const x=await draft('get');if(x?.type==='pending')setUnconfirmed(x);else if(x)setRecovery(x);
       await retainDeviceStorage();
@@ -293,6 +294,7 @@ function App() {
     setTo(b);
   };
   const submit = async (p, retry = null) => {
+    if(reviewOnly)throw Object.assign(Error('Read-only review: transactions and corrections are disabled until owner-approved testing.'),{code:'READ_ONLY'});
     if (busy.current) throw Error('A scan is still saving. This scan has not been accepted; scan it again after confirmation.');
     if(!demo&&syncLock.current&&!QUEUE_KINDS.has(p.kind))throw Error('Wait for device sync before correcting records.');
     if (unconfirmed && !retry) throw Error('Resolve the unconfirmed transaction before entering another.');
@@ -379,6 +381,7 @@ function App() {
   const showReportHistory=row=>{const source=entrySource(state,row);if(row.imei)setHistory({type:'imei',imei:row.imei});else if(source)setHistory({type:'event',id:source.id});};
   const basicReportActions=row=><div className="report-actions"><ReportEntryActions state={state} row={row} demo={demo} loading={loading} onEdit={()=>openReportCorrection(row,'edit')} onRemove={()=>openReportCorrection(row,'remove')} onHistory={()=>showReportHistory(row)}/></div>;
   const openModule = (key, prefill) => {
+    if(reviewOnly){notify('Read-only review: existing records can be inspected. Saving requires approved testing mode.','error');return;}
     if(!demo&&!(state.launch?.environment==='STAGING'||(state.launch?.trading_enabled&&state.launch?.opening_complete))){notify('Complete owner startup and confirm opening balances before entering transactions.','error');changePage('Opening balances');return;}
     if (key === 'purchase') {
       changePage('Purchase Report');
@@ -517,6 +520,7 @@ function App() {
               notify(e.message, 'error');
             }
           }}>Review discard</button></div>}
+ {reviewOnly&&<div className="warning-banner">Existing Supabase project · Read-only review. View records and reports; transaction writes and maintenance are disabled.</div>}
  {unclosed.length > 0 && <div className="warning-banner"><CalendarDays size={18} /><span>{unclosed.length} business day(s) have no saved closing. Review and save them, or configure automatic closing.</span><button onClick={() => {
             changePage('Daily Report');
             setPeriod('Specific date');
@@ -645,7 +649,7 @@ function App() {
                 }}>Record payment</button> : null )?.(r)}</div>} /></section>{page === 'Sale Report' && <div className="inline-note">Gross profit uses each sold IMEI’s actual purchase cost. Returns appear as negative rows on their reversal date and reconcile with the Cashbook and Profit & Loss.</div>}</>}
  </>}
  <footer><span>PATNI MOBILE ZONE <b>•</b> Built for your business.</span><span><ShieldCheck size={13} />{demo ? 'Sample data · Not a live business ledger' : updated ? 'Last cloud refresh ' + clock(updated) : sync}</span></footer></main></div>
- {modal?.key==='money'?<MoneyEntry state={state} submit={submit} onClose={()=>setModal(null)} notify={notify} demo={demo} initial={modal.form} prefill={modal.prefill} unconfirmed={unconfirmed}/>:modal?.key==='entry_correction' ? <EntryCorrection prefill={modal.prefill} initial={modal.form} state={state} submit={submit} notify={notify} unconfirmed={unconfirmed} onClose={()=>setModal(null)}/> : modal?.key==='wallet_adjust' ? <WalletCorrection prefill={modal.prefill} initial={modal.form} state={state} submit={submit} notify={notify} unconfirmed={unconfirmed} onClose={()=>setModal(null)}/> : modal?.key==='stock_edit' ? <StockEditor key={modal.instanceKey || modal.key} prefill={modal.prefill} initial={modal.form} state={state} submit={submit} notify={notify} unconfirmed={unconfirmed} onClose={()=>setModal(null)} onSaved={()=>{setModal(null);setFolder(null)}}/> : modal && <TransactionModal key={modal.instanceKey || modal.key} module={modal.key} initial={modal.form} prefill={modal.prefill} state={state} lastModel={lastModel} demo={demo} onClose={() => setModal(null)} notify={notify} submit={submit} onModel={p=>{setLastModel(p);if(scope)deviceRecord('last-model:'+scope,()=>p).catch(e=>notify('Model selection could not be retained: '+e.message,'error'))}} offlineEntry={!online||workingOffline||queue.length>0} unconfirmed={unconfirmed} />}
+ {modal?.key==='money'?<MoneyEntry state={state} submit={submit} onClose={()=>setModal(null)} notify={notify} demo={demo} initial={modal.form} prefill={modal.prefill} unconfirmed={unconfirmed}/>:modal?.key==='entry_correction' ? <EntryCorrection prefill={modal.prefill} initial={modal.form} state={state} submit={submit} notify={notify} unconfirmed={unconfirmed} onClose={()=>setModal(null)}/> : modal?.key==='wallet_adjust' ? <WalletCorrection prefill={modal.prefill} initial={modal.form} state={state} submit={submit} notify={notify} unconfirmed={unconfirmed} onClose={()=>setModal(null)}/> : modal?.key==='stock_edit' ? <StockEditor key={modal.instanceKey || modal.key} prefill={modal.prefill} initial={modal.form} state={state} submit={submit} notify={notify} unconfirmed={unconfirmed} onClose={()=>setModal(null)} onSaved={()=>{setModal(null);setFolder(null)}}/> : modal && <TransactionModal key={modal.instanceKey || modal.key} module={modal.key} initial={modal.form} prefill={modal.prefill} state={state} lastModel={lastModel} demo={demo} onClose={() => setModal(null)} notify={notify} submit={submit} onModel={p=>{const model={...p,ledger_epoch:state.launch?.ledger_epoch||null};setLastModel(model);if(scope)deviceRecord('last-model:'+scope,()=>model).catch(e=>notify('Model selection could not be retained: '+e.message,'error'))}} offlineEntry={!online||workingOffline||queue.length>0} unconfirmed={unconfirmed} />}
  {stockEditSetup && <StockEditSetup onClose={()=>setStockEditSetup(null)} onCheck={async()=>{if(stockEditSetup.imei)return openStockEdit(stockEditSetup.imei,stockEditSetup.group,true);const latest=await refresh();if(latest.launch?.stock_edit_available){setStockEditSetup(null);notify('Stock editing is enabled. Click a phone or Edit piece.');return true;}return false;}}/>}
  {history && <HistoryModal info={history} state={state} close={() => setHistory(null)} submit={submit} notify={notify} />}
  {notice && <div className={'toast ' + notice.type}>{notice.type === 'error' ? <AlertCircle size={20} /> : <CheckCircle2 size={20} />}<span>{notice.message}</span><button aria-label="Dismiss notification" onClick={() => setNotice(null)}><X size={16} /></button></div>}
@@ -882,6 +886,7 @@ function TransactionModal({
         });
         return;
       }
+      if(reviewOnly)throw Error('IMEI lookup is disabled during read-only review.');
       const {
         data,
         error

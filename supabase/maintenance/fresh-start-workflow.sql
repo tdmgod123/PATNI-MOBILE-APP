@@ -1,0 +1,20 @@
+-- REFERENCE ONLY. All commands are intentionally commented out.
+-- Use the SAME existing project's SQL Editor. Never execute this as a reset script.
+-- Each step needs review; reset and restore have distinct final approval boundaries.
+-- 1. Inspect supabase/inspect-existing-project.sql; verify backup before approved migrations.
+-- 2. After approval, apply ONLY missing compatible migration files through 012.
+-- 3. Install clean_start_helpers.sql (no business data changed).
+-- 4. Pause shop entries/jobs; choose one new UUID as PLAN_ID, keep it for retries.
+-- SELECT patni_admin.prepare_fresh_start('PLAN_ID'::uuid,'Owner plans a fresh business ledger after verification');
+-- 5. Download this single JSON value privately, outside the Git repository:
+-- SELECT patni_admin.export_fresh_start_backup('PLAN_ID'::uuid) AS backup_export;
+-- 6. In Codespace/workspace: node scripts/verify-fresh-start-backup.mjs PRIVATE-ARCHIVE.json PRIVATE-RECEIPT.json
+-- 7. Only after the verifier exits successfully, record the exact receipt JSON:
+-- SELECT patni_admin.verify_fresh_start_backup('PLAN_ID'::uuid,'RECEIPT_JSON'::jsonb);
+-- 8. Present actual deletion counts, backup ID/checksum and restore result to owner.
+-- STOP. Obtain separate final confirmation for THIS plan. No approval has been given yet.
+-- SELECT patni_admin.execute_fresh_start('PLAN_ID'::uuid,'I APPROVE RESET ALL PATNI BUSINESS DATA TO ZERO');
+-- 9. Check zero counts/totals; refresh all devices so old drafts/outbox cannot return.
+-- 10. If recovery is required, obtain separate restore approval. Restoring after
+-- new business entries is blocked; never clear new entries just to bypass it.
+-- SELECT patni_admin.restore_fresh_start('PLAN_ID'::uuid,'I APPROVE RESTORE PATNI PRE-RESET BACKUP');

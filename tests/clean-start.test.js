@@ -1,18 +1,7 @@
-import test from 'node:test';
-import assert from 'node:assert/strict';
-import {readFile} from 'node:fs/promises';
-import {PGlite} from '@electric-sql/pglite';
-import {makeIMEI,getMetrics,sum} from '../src/engine.js';
+import test from 'node:test';import assert from 'node:assert/strict';import {readFile,readdir} from 'node:fs/promises';import {PGlite} from '@electric-sql/pglite';import {makeIMEI,getMetrics} from '../src/engine.js';import {moneyReport} from '../src/money.js';import {reportData} from '../src/reports.js';import {verifyExistingBackup} from '../scripts/verify-existing-backup.mjs';import {verifyFreshStartBackup} from '../scripts/verify-fresh-start-backup.mjs';
 const owner='77777777-7777-4777-8777-777777777777';
-const resetId=(await readFile(new URL('../supabase/maintenance/clean-start-request-id.txt',import.meta.url),'utf8')).trim();
-const script=await readFile(new URL('../public/maintenance/clean-start.sql.txt',import.meta.url),'utf8');
-const helpers=await readFile(new URL('../supabase/maintenance/clean_start_helpers.sql',import.meta.url),'utf8');
-async function database(){
- const d=new PGlite();
- await d.exec(`create role anon;create role authenticated;create role service_role;create schema auth;create table auth.users(id uuid primary key,email text,email_confirmed_at timestamptz,raw_app_meta_data jsonb);create function auth.uid() returns uuid language sql as $$select nullif(current_setting('request.jwt.claim.sub',true),'')::uuid$$;insert into auth.users values('${owner}','owner@example.com',now(),'{"provider":"email"}');select set_config('request.jwt.claim.sub','${owner}',false);`);
- for(const file of ['001_core.sql','002_production_launch.sql','003_owner_access.sql','004_safe_updates.sql','005_ledger_epoch.sql'])await d.exec(await readFile(new URL('../supabase/migrations/'+file,import.meta.url),'utf8'));
- await d.exec("update owner_config set email='owner@example.com' where id=true;select owner_start_shop(true)");return d;
-}
+const helpers=await readFile('supabase/maintenance/clean_start_helpers.sql','utf8');
+async function database(upTo=12){const d=new PGlite();await d.exec(`create role anon;create role authenticated;create role service_role;create schema auth;create table auth.users(id uuid primary key,email text,email_confirmed_at timestamptz,raw_app_meta_data jsonb);create function auth.uid() returns uuid language sql as $$select nullif(current_setting('request.jwt.claim.sub',true),'')::uuid$$;insert into auth.users values('${owner}','owner@example.com',now(),'{"provider":"email"}');select set_config('request.jwt.claim.sub','${owner}',false);`);for(const file of (await readdir('supabase/migrations')).filter(f=>f.endsWith('.sql')&&Number(f.slice(0,3))<=upTo).sort())await d.exec(await readFile('supabase/migrations/'+file,'utf8'));await d.exec("update owner_config set email='owner@example.com' where id=true;select owner_start_shop(true)");await d.exec(helpers);return d;}
 const snap=async d=>(await d.query('select snapshot() as s')).rows[0].s;
 const stock=n=>({kind:'stock',imei:makeIMEI(n),brand:'Samsung',model:'A07',storage:'64GB',cost:37000,stock_type:'BOX PACK'});
 const post=(d,p)=>d.query('select post_event($1,$2)',[JSON.stringify({business_date:'2026-10-01',date_confirmed:true,...p}),crypto.randomUUID()]);
@@ -25,49 +14,28 @@ async function seed(d){
  await post(d,{kind:'balance',title:'Advance fixture',party:'Saim fixture',direction:'RECEIVABLE',amount:5000,move_money:true,payments:[{account:'Cash',amount:5000}]});
  await post(d,{kind:'item_purchase',title:'Cables fixture',quantity:2,unit_cost:100,amount:200});
  await d.exec("select close_day('2026-10-01',null);insert into tac_cache(tac,brand,model,provider) values('35678901','Samsung','A07','fixture');insert into lookup_requests(id,tac,status) values(gen_random_uuid(),'35678901','SUCCESS');");
+
+ const acquisition=(await post(d,{...stock(910),cost:15000,on_credit:true,party:'Supplier fixture',business_date:'2026-10-02'})).rows[0].post_event;
+ let state=await snap(d);const handset=state.handsets.find(h=>h.acquired_event===acquisition);
+ await post(d,{kind:'stock_edit',targets:[{imei:handset.imei,expected:{acquired_event:acquisition,last_edit_event:null,status:handset.status,cost:handset.cost}}],changes:{storage:'256 GB'},reason:'Correct stored variant before reset',business_date:'2026-10-02'});
+ const sale=(await post(d,{kind:'sale',imei:stock(910).imei,amount:30000,party:'Customer fixture',payments:[{account:'Cash',amount:25000}],business_date:'2026-10-02'})).rows[0].post_event;
+ await post(d,{kind:'settle_batch',direction:'IN',party:'Customer fixture',title:'Customer Payment',amount:2000,payments:[{account:'Cash',amount:2000}],allocations:[{balance_id:sale,amount:2000}],business_date:'2026-10-02'});
+ state=await snap(d);const supplier=state.obligations.find(o=>o.party==='Supplier fixture'&&o.id!==acquisition);
+ await post(d,{kind:'settle_batch',direction:'OUT',party:'Supplier fixture',title:'Supplier Payment',amount:2000,payments:[{account:'Cash',amount:2000}],allocations:[{balance_id:acquisition,amount:1000},{balance_id:supplier.id,amount:1000}],business_date:'2026-10-02'});
+ await post(d,{...stock(911),owner_funded:true,on_credit:false,payments:[],business_date:'2026-10-02'});
+ const mistaken=(await post(d,{kind:'money',direction:'OUT',party:'Other fixture',title:'Other Payment',amount:500,payments:[{account:'Cash',amount:500}],business_date:'2026-10-02'})).rows[0].post_event;
+ state=await snap(d);await post(d,{kind:'remove',event_id:mistaken,expected_payload:state.events.find(e=>e.id===mistaken).payload,reason:'Remove duplicate mistake before reset',business_date:'2026-10-02'});
 }
-const reset= d=>d.query('select patni_admin.clean_start_after_testing($1,$2) as r',[resetId,'RESET TEST ENTRIES TO ZERO']);
-test('complete clean-start SQL backs up and zeros linked records; archive restores in an empty test project',async()=>{
- const d=await database();let restored;try{
-  await seed(d);const before=await snap(d),metrics=getMetrics(before);
-  await d.exec(script);const after=await snap(d);
-  for(const key of ['events','handsets','obligations','movements','journal','closings'])assert.equal(after[key].length,0,key);
-  assert.equal(after.opening_runs.length,1);assert.equal(after.opening_runs[0].id,resetId);
-  assert.equal(after.launch.trading_enabled,true);assert.equal(after.launch.opening_complete,true);assert.ok(after.launch.ledger_epoch);
-  for(const key of ['inventory','receivable','payable','sales','net','closing','cashIn','cashOut','opening'])assert.equal(getMetrics(after)[key],0,key);
-  assert.equal(after.settings.email,before.settings.email);assert.deepEqual(after.tac_cache,before.tac_cache);assert.deepEqual(after.launch_checks,before.launch_checks);
-  assert.equal((await d.query('select count(*)::int as n from lookup_requests')).rows[0].n,1);
-  const row=(await d.query('select * from patni_admin.clean_start_backups')).rows[0];assert.equal(row.row_counts.events,before.events.length);assert.equal(row.backup.tables.handsets.length,2);assert.deepEqual(row.backup.tables.movements,before.movements);
-  assert.equal((await d.query("select count(*)::int as n from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname in ('public','patni_admin') and c.relkind='r' and not c.relrowsecurity")).rows[0].n,0);
-  restored=await database();await restored.query('select restore_backup($1)',[JSON.stringify(row.backup.business_backup)]);
-  const s=await snap(restored);assert.equal(s.events.length,before.events.length);assert.deepEqual(getMetrics(s),metrics);assert.equal(sum(s.journal,j=>j.amount),0);
- }finally{await d.close();if(restored)await restored.close()}
-});
-test('private reset denies browser roles; old test retries rejected; same reset file preserves later real stock',async()=>{
- const d=await database();try{
-  await seed(d);await d.exec(script);const epoch=(await snap(d)).launch.ledger_epoch;
-  for(const role of ['anon','authenticated']){
-   await d.exec('set role '+role);
-   await assert.rejects(d.query('select * from patni_admin.clean_start_backups'),/permission denied/);
-   await assert.rejects(reset(d),/permission denied/);await d.exec('reset role');
-  }
-  await d.exec('set role authenticated');
-  await assert.rejects(post(d,stock(800)),/shop was reset/);
-  await assert.rejects(post(d,{...stock(800),ledger_epoch:crypto.randomUUID()}),/shop was reset/);
-  await post(d,{...stock(800),ledger_epoch:epoch});
-  await d.exec('reset role');await d.exec(script);const after=await snap(d);
-  assert.equal(after.handsets.length,1);assert.equal(after.handsets[0].imei,makeIMEI(800));assert.equal(after.launch.ledger_epoch,epoch);
-  assert.equal((await reset(d)).rows[0].r.already_completed,true);
-  assert.equal((await d.query('select count(*)::int as n from patni_admin.clean_start_backups')).rows[0].n,1);
- }finally{await d.close()}
-});
-test('a cleanup failure atomically rolls back both deletion and backup; retry then succeeds',async()=>{
- const d=await database();try{
-  await seed(d);const before=await snap(d);await d.exec(helpers);
-  await d.exec("create function fixture_delete_failure() returns trigger language plpgsql as $$begin raise exception 'Fixture cleanup failure';end$$;create trigger fixture_delete_failure before delete on journal for each row execute function fixture_delete_failure()");
-  await assert.rejects(d.exec(script),/Fixture cleanup failure/);await d.exec('rollback');
-  const after=await snap(d);assert.deepEqual(after.events,before.events);assert.deepEqual(after.handsets,before.handsets);assert.deepEqual(after.movements,before.movements);assert.equal(after.launch.ledger_epoch,null);
-  assert.equal((await d.query('select count(*)::int as n from patni_admin.clean_start_backups')).rows[0].n,0);
-  await d.exec('drop trigger fixture_delete_failure on journal');await d.exec(script);assert.equal((await snap(d)).events.length,0);
- }finally{await d.close()}
-});
+
+const prepare=async(d,id=crypto.randomUUID())=>{await d.query('select patni_admin.prepare_fresh_start($1,$2)',[id,'Owner prepares same-project fresh start']);return id;};
+const exported=async(d,id)=>(await d.query('select patni_admin.export_fresh_start_backup($1) as b',[id])).rows[0].b;
+const verify=async(d,id)=>{const receipt=await verifyFreshStartBackup(await exported(d,id));await d.query('select patni_admin.verify_fresh_start_backup($1,$2)',[id,JSON.stringify(receipt)]);return receipt;};
+const reset=(d,id,phrase='I APPROVE RESET ALL PATNI BUSINESS DATA TO ZERO')=>d.query('select patni_admin.execute_fresh_start($1,$2) as r',[id,phrase]);
+const restore=(d,id,phrase='I APPROVE RESTORE PATNI PRE-RESET BACKUP')=>d.query('select patni_admin.restore_fresh_start($1,$2) as r',[id,phrase]);
+test('helper install and prepare never reset; final confirmation and exact restore verification are mandatory',async()=>{const d=await database();try{await seed(d);const before=await snap(d);await d.exec(helpers);assert.deepEqual((await snap(d)).events,before.events);await assert.rejects(d.query("select patni_admin.clean_start_after_testing($1,'RESET TEST ENTRIES TO ZERO')",[crypto.randomUUID()]),/Legacy reset disabled/);const id=await prepare(d);assert.deepEqual((await snap(d)).events,before.events);await assert.rejects(reset(d,id),/restore-verify/);await assert.rejects(reset(d,id,'yes'),/Separate final/);await assert.rejects(d.query('select patni_admin.verify_fresh_start_backup($1,$2)',[id,'{}']),/verification receipt/);await verify(d,id);assert.deepEqual((await snap(d)).events,before.events);await assert.rejects(reset(d,id,'RESET TEST ENTRIES TO ZERO'),/Separate final/);}finally{await d.close()}});
+test('verified reset zeros all business reports, preserves owner/settings/schema/RLS/integrations, and restores the SAME database exactly',async()=>{const d=await database();try{await seed(d);const before=await snap(d),id=await prepare(d),archive=await exported(d,id);await verify(d,id);await reset(d,id);const after=await snap(d);for(const key of ['events','handsets','obligations','movements','journal','closings','stock_edits'])assert.equal(after[key].length,0,key);for(const key of ['inventory','receivable','payable','sales','cost','expenses','net','closing','cashIn','cashOut','opening','available','pending'])assert.equal(getMetrics(after)[key],0,key);assert.equal(moneyReport(after).rows.length,0);for(const name of ['Stock Report','Used Stock Report','Sale Report','Expense Report','Pending Report','Outstanding Report'])assert.equal(reportData(after,name).rows.length,0,name);assert.deepEqual(after.settings,before.settings);assert.deepEqual(after.integrations,before.integrations);assert.deepEqual(after.launch_checks,before.launch_checks);assert.deepEqual(after.tac_cache,before.tac_cache);assert.equal((await d.query('select count(*)::int as n from lookup_requests')).rows[0].n,1);assert.equal(after.opening_runs.length,1);assert.ok(after.launch.ledger_epoch);assert.equal((await d.query('select is_owner() as yes')).rows[0].yes,true);assert.equal((await d.query("select count(*)::int as n from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname in ('public','patni_admin') and c.relkind='r' and not c.relrowsecurity")).rows[0].n,0);await restore(d,id);const restored=await snap(d);assert.deepEqual(getMetrics(restored),getMetrics(before));for(const key of ['events','handsets','obligations','movements','journal','stock_edits','closings'])assert.deepEqual([...restored[key]].sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b))),[...before[key]].sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b))),key);assert.notEqual(restored.launch.ledger_epoch,after.launch.ledger_epoch);assert.deepEqual((await exported(d,id)).archive,archive.archive);assert.equal((await restore(d,id)).rows[0].r.already_restored,true);}finally{await d.close()}});
+test('stale verified backups and unknown supplier tables block reset; failed deletes roll back atomically with archive retained',async()=>{const d=await database();try{await seed(d);const id=await prepare(d);await verify(d,id);await post(d,{...stock(803),business_date:'2026-10-02'});await assert.rejects(reset(d,id),/Records or ledger changed/);const next=await prepare(d);await verify(d,next);await d.exec('create table public.unreviewed_suppliers(id int)');await assert.rejects(reset(d,next),/Unreviewed public tables/);await d.exec('drop table public.unreviewed_suppliers');const before=await snap(d);await d.exec("create or replace function patni_admin.clear_business_rows() returns void language plpgsql as $$begin delete from public.stock_edit_audit where event_id is not null;raise exception 'Fixture cleanup failure';end$$");await assert.rejects(reset(d,next),/Fixture cleanup failure/);assert.deepEqual((await snap(d)).events,before.events);assert.equal((await d.query('select status from patni_admin.clean_start_backups where id=$1',[next])).rows[0].status,'PREPARED');await d.exec(helpers);await reset(d,next);assert.equal((await snap(d)).events.length,0);}finally{await d.close()}});
+test('reset retry preserves new stock, old retries cannot reappear, restore with new records is blocked and browser roles have no maintenance access',async()=>{const d=await database();try{await seed(d);const id=await prepare(d);await verify(d,id);await reset(d,id);const epoch=(await snap(d)).launch.ledger_epoch;await assert.rejects(post(d,stock(804)),/shop was reset/);await post(d,{...stock(804),ledger_epoch:epoch});assert.equal((await reset(d,id)).rows[0].r.already_completed,true);assert.equal((await snap(d)).handsets.length,1);await assert.rejects(restore(d,id),/New entries or ledger changes/);for(const role of ['anon','authenticated','service_role']){await d.exec('set role '+role);await assert.rejects(d.query('select * from patni_admin.clean_start_backups'),/permission denied/);await assert.rejects(reset(d,id),/permission denied/);await assert.rejects(restore(d,id),/permission denied/);await d.exec('reset role');}}finally{await d.close()}});
+test('tampered archives fail independent verification; installer URLs never contain executable reset calls',async()=>{const d=await database();try{await seed(d);const id=await prepare(d),b=await exported(d,id);b.archive.tables.events[0].payload.amount=98765;await assert.rejects(verifyFreshStartBackup(b),/checksum mismatch/);for(const file of ['clean-start','fresh-start-all','final-fresh-start']){const sql=await readFile('public/maintenance/'+file+'.sql.txt','utf8');assert.ok(!/^\s*select\s+patni_admin\.(?:execute_fresh_start|clean_start_after_testing)/im.test(sql));}const before=await snap(d);await d.exec(await readFile('supabase/inspect-existing-project.sql','utf8'));assert.deepEqual((await snap(d)).events,before.events);}finally{await d.close()}});
+test('existing 011 project backup replays locally and only missing 012 applies without altering historical records',async()=>{const d=await database(11);try{await d.query('select post_opening_batch($1,$2)',[JSON.stringify({confirmed:true,business_date:'2026-10-01',wallets:[],handsets:[],balances:[]}),crypto.randomUUID()]);await post(d,{...stock(920),party:'Existing supplier',on_credit:true});await post(d,{kind:'sale',imei:stock(920).imei,party:'Existing customer',amount:40000,payments:[{account:'Cash',amount:25000}]});const before=await snap(d),backup=(await d.query('select service_backup() as b')).rows[0].b;const receipt=await verifyExistingBackup(backup);assert.equal(receipt.events,before.events.length);assert.deepEqual(receipt.metrics,getMetrics(before));await d.exec(await readFile('supabase/migrations/012_outstanding_corrections.sql','utf8'));const after=await snap(d);for(const key of ['events','handsets','obligations','movements','journal'])assert.deepEqual(after[key],before[key]);assert.equal(after.launch.outstanding_management_available,true);assert.equal(after.launch.ledger_epoch,before.launch.ledger_epoch);}finally{await d.close()}});
+test('unreviewed cross-schema cascading references and triggers block reset before touching business or external rows',async()=>{const d=await database();try{await seed(d);const id=await prepare(d);await verify(d,id);const before=await snap(d);await d.exec('create schema external;create table external.payment_notes(event_id uuid references public.events(id) on delete cascade)');await d.query('insert into external.payment_notes values($1)',[before.events[0].id]);await assert.rejects(reset(d,id),/Unreviewed incoming foreign keys/);assert.equal((await d.query('select count(*)::int as n from external.payment_notes')).rows[0].n,1);assert.deepEqual((await snap(d)).events,before.events);await d.exec("drop table external.payment_notes;create function fixture_delete_hook() returns trigger language plpgsql as $$begin return old;end$$;create trigger fixture_delete_hook before delete on public.journal for each row execute function fixture_delete_hook()");await assert.rejects(reset(d,id),/Unreviewed business triggers/);assert.deepEqual((await snap(d)).events,before.events);}finally{await d.close()}});

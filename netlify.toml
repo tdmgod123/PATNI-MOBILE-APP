@@ -10,6 +10,6 @@
   to = "/index.html"
   status = 200
 
-# Preview builds use separate public staging settings through a safe wrapper.
+# Same existing Supabase project. Preview UI is read-only until approved testing.
 [context.deploy-preview]
   command = "node scripts/build-preview.mjs"

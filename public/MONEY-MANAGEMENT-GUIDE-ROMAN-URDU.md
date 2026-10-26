@@ -1,5 +1,7 @@
 # PATNI MOBILE ZONE — Kaam karne ki guide
 
+Existing project par approved Fresh Start ke liye [alag owner guide](SAME-PROJECT-FRESH-START-ROMAN-URDU.md) parhen. Koi naya Supabase project ya website zaroori nahi.
+
 Yeh guide isi updated app ke controls ke mutabiq hai. Naye database features ke liye non-destructive update 012 chahiye. Production update owner ki alag approval ke baad hoga. Training aur automated test examples asli shop records nahi hain.
 
 ## 1. Roz ke chaar numbers

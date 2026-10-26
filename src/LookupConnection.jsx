@@ -1,11 +1,12 @@
 import React,{useState} from 'react';
 import {Loader2,RefreshCw,ExternalLink} from 'lucide-react';
-import {supabase} from './cloud';
+import {reviewOnly,supabase} from './cloud';
 import {lookupError} from './lookup';
 export function LookupConnection({demo}){
   const [busy,setBusy]=useState(false),[status,setStatus]=useState(null),[error,setError]=useState('');
   const check=async()=>{if(busy)return;setBusy(true);setError('');setStatus(null);try{
     if(demo||!supabase)throw Error('Connect the real owner account to check this service.');
+    if(reviewOnly)throw Error('Lookup checks are disabled during read-only review.');
     const {data,error}=await supabase.functions.invoke('tac-lookup',{body:{action:'status'}});
     if(error)throw error;
     if(!data||typeof data.configured!=='boolean')throw Error('The lookup server returned an unexpected status response.');
