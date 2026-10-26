@@ -3,9 +3,9 @@ import { createRoot } from 'react-dom/client';
 import { Smartphone, LayoutDashboard, CalendarDays, Package, ShoppingBag, RefreshCw, Clock3, Wallet, Receipt, ArrowDownLeft, ArrowUpRight, BookOpen, Settings, Database, Search, ChevronRight, ChevronDown, Menu, X, Plus, Check, CheckCircle2, AlertCircle, ArrowRight, ScanLine, Cloud, ShieldCheck, Download, FileSpreadsheet, FileText, Folder, LogOut, Loader2, ArrowLeftRight, ExternalLink, ChevronLeft, History, Lock, WifiOff } from 'lucide-react';
 import { ACCOUNTS, money, sum, businessDate, closedHours, shiftDate, clock, validIMEI, emptyState, seedDemo, applyDemo, getMetrics, salesActivity } from './engine';
 import { REPORTS, reportData, groupPhones, col } from './reports';
-import { configured, supabase, rpc, draft, syncBookEpoch, projectKey, rememberedSession } from './cloud';
+import { configured, supabase, reviewOnly, rpc, draft, syncBookEpoch, projectKey, rememberedSession } from './cloud';
 import { watchCloudRefresh } from './cloud-refresh';
-import {deviceScope,readOutbox,changeOutbox,cacheSnapshot,cachedSnapshot,clearSnapshot,deviceRecord,retainDeviceStorage} from './offline-store';
+import {deviceScope,readOutbox,changeOutbox,cacheSnapshot,cachedSnapshot,clearSnapshot,deviceRecord,retainDeviceStorage,retireOutbox} from './offline-store';
 import {appendQueued,drainOutbox,isConnectionError,QUEUE_KINDS} from './outbox';
 import {OfflineQueue} from './OfflineQueue';
 import { OwnerLogin } from './OwnerLogin';
@@ -146,7 +146,8 @@ function App() {
       const epochChanged = await syncBookEpoch(s.launch.ledger_epoch);
       if (epochChanged || (stateRef.current.launch && stateRef.current.launch.ledger_epoch !== s.launch.ledger_epoch)) {
         setModal(null);setUnconfirmed(null);setRecovery(null);setHistory(null);setStockEditSetup(null);
-        setQuery('');setFolder(null);setPage('Dashboard');
+        setQuery('');setFolder(null);setPage('Dashboard');setLastModel(null);
+        if(selectedScope){await deviceRecord('last-model:'+selectedScope,()=>undefined);setQueue(await retireOutbox(selectedScope,s.launch.ledger_epoch));}
         notify('Shop records were reset. Start a fresh stock entry; old test requests have been cleared.');
       }
       stateRef.current = s;
@@ -239,7 +240,7 @@ function App() {
       const selectedScope=deviceScope(projectKey,session.user.id),cached=await cachedSnapshot(selectedScope);
       if(cancelled)return;
       if(cached){stateRef.current=cached.snapshot;setState(cached.snapshot);setAuthorized(true);setCachedAt(cached.at);setSync('Cached records · not live');}
-      const model=await deviceRecord('last-model:'+selectedScope);if(model)setLastModel(model);
+      const model=await deviceRecord('last-model:'+selectedScope);if(model&&model.ledger_epoch===cached?.snapshot?.launch?.ledger_epoch)setLastModel(model);
       const mode=!!(await deviceRecord('offline-mode:'+selectedScope));if(cancelled)return;setWorkingOffline(mode);await reloadQueue();
       const x=await draft('get');if(x?.type==='pending')setUnconfirmed(x);else if(x)setRecovery(x);
       await retainDeviceStorage();
@@ -293,6 +294,7 @@ function App() {
     setTo(b);
   };
   const submit = async (p, retry = null) => {
+    if(reviewOnly)throw Object.assign(Error('Read-only review: transactions and corrections are disabled until owner-approved testing.'),{code:'READ_ONLY'});
     if (busy.current) throw Error('A scan is still saving. This scan has not been accepted; scan it again after confirmation.');
     if(!demo&&syncLock.current&&!QUEUE_KINDS.has(p.kind))throw Error('Wait for device sync before correcting records.');
     if (unconfirmed && !retry) throw Error('Resolve the unconfirmed transaction before entering another.');
@@ -334,7 +336,7 @@ function App() {
         if(!retry&&QUEUE_KINDS.has(p.kind)&&isConnectionError(error))return await enqueue('uncertain');
         // A definite PostgreSQL rejection rolls the atomic correction back.
         // Network/unknown results keep their durable retry ID.
-        if(['amend','remove','wallet_adjustment'].includes(p.kind)&&['P0001','P0002','23514','23505','22P02'].includes(error.code)){
+        if(['amend','remove','wallet_adjustment','stock_edit','imei_correction','settle_batch'].includes(p.kind)&&['P0001','P0002','23514','23505','22P02'].includes(error.code)){
           await draft('delete');setUnconfirmed(null);setSync('Not saved — review correction');
         }
         throw error;
@@ -362,7 +364,7 @@ function App() {
       const phone=latest.handsets.find(h=>h.imei===imei);
       if(!phone)throw Error('Handset was not found. Refresh stock records.');
       const targets=group?latest.handsets.filter(h=>h.brand===phone.brand&&h.model===phone.model&&h.stock_type===phone.stock_type&&h.status==='AVAILABLE'):[phone];
-      if(!targets.length || targets.some(h=>!['AVAILABLE','PENDING'].includes(h.status)))throw Error('Select available or pending handsets.');
+      if(!targets.length || targets.some(h=>!['AVAILABLE','PENDING','SOLD'].includes(h.status)))throw Error('Select active handsets.');
       setStockEditSetup(null);setHistory(null);setModal({key:'stock_edit',prefill:{targets}});return true;
     } catch(error){notify(error.message,'error');if(rethrow)throw error;return false;}
   };
@@ -379,6 +381,7 @@ function App() {
   const showReportHistory=row=>{const source=entrySource(state,row);if(row.imei)setHistory({type:'imei',imei:row.imei});else if(source)setHistory({type:'event',id:source.id});};
   const basicReportActions=row=><div className="report-actions"><ReportEntryActions state={state} row={row} demo={demo} loading={loading} onEdit={()=>openReportCorrection(row,'edit')} onRemove={()=>openReportCorrection(row,'remove')} onHistory={()=>showReportHistory(row)}/></div>;
   const openModule = (key, prefill) => {
+    if(reviewOnly){notify('Read-only review: existing records can be inspected. Saving requires approved testing mode.','error');return;}
     if(!demo&&!(state.launch?.environment==='STAGING'||(state.launch?.trading_enabled&&state.launch?.opening_complete))){notify('Complete owner startup and confirm opening balances before entering transactions.','error');changePage('Opening balances');return;}
     if (key === 'purchase') {
       changePage('Purchase Report');
@@ -486,9 +489,9 @@ function App() {
         e.preventDefault();
         changePage('Dashboard');
       }}><div className="brand-icon"><Smartphone size={23} /></div><div><strong>PATNI</strong><span>MOBILE ZONE</span></div></a><div className="workspace-label">SHOP WORKSPACE</div><button className={'nav-item ' + (page === 'Dashboard' ? 'active' : '')} onClick={() => changePage('Dashboard')}><LayoutDashboard size={19} />Dashboard <span className="nav-active-dot" /></button><div className="nav-section">REPORTS <span>{REPORTS.length}</span></div><nav>{REPORTS.map((r, i) => {
-          const Icon = icons[i];
+          const Icon = icons[i] || Wallet;
           return <button key={r} className={'nav-item ' + (page === r ? 'active' : '')} onClick={() => changePage(r)}><Icon size={18} />{r}{page === r && <ChevronRight size={15} />}</button>;
-        })}</nav><div className="sidebar-bottom"><button className={'nav-item ' + (page === 'Settings' ? 'active' : '')} onClick={() => changePage('Settings')}><Settings size={18} />Settings</button><button className={'nav-item ' + (page === 'Backup & Restore' ? 'active' : '')} onClick={() => changePage('Backup & Restore')}><Database size={18} />Backup & Restore</button><div className="secure-box"><ShieldCheck size={19} /><div><strong>{demo ? 'Sample workspace' : 'Owner workspace'}</strong><span>{demo ? 'Explore with practice data' : 'Protected Google access'}</span></div></div><button className="owner" onClick={async () => {
+        })}</nav><div className="sidebar-bottom">{!demo&&<button className="nav-item" onClick={()=>setHistory({type:'audit'})}><History size={18}/>Administrator audit history</button>}<button className={'nav-item ' + (page === 'Settings' ? 'active' : '')} onClick={() => changePage('Settings')}><Settings size={18} />Settings</button><button className={'nav-item ' + (page === 'Backup & Restore' ? 'active' : '')} onClick={() => changePage('Backup & Restore')}><Database size={18} />Backup & Restore</button><div className="secure-box"><ShieldCheck size={19} /><div><strong>{demo ? 'Sample workspace' : 'Owner workspace'}</strong><span>{demo ? 'Explore with practice data' : 'Protected Google access'}</span></div></div><button className="owner" onClick={async () => {
           if (demo && configured) {
             setDemo(false);
             setState(emptyState());
@@ -517,6 +520,7 @@ function App() {
               notify(e.message, 'error');
             }
           }}>Review discard</button></div>}
+ {reviewOnly&&<div className="warning-banner">Existing Supabase project · Read-only review. View records and reports; transaction writes and maintenance are disabled.</div>}
  {unclosed.length > 0 && <div className="warning-banner"><CalendarDays size={18} /><span>{unclosed.length} business day(s) have no saved closing. Review and save them, or configure automatic closing.</span><button onClick={() => {
             changePage('Daily Report');
             setPeriod('Specific date');
@@ -552,7 +556,7 @@ function App() {
             })}</div>
  <div className="stock-breakdown"><span>Available box pack <b>{available.filter(h=>h.stock_type==='BOX PACK').length}</b></span><span>Available used <b>{available.filter(h=>h.stock_type==='USED').length}</b></span><span>Today sold <b>{reportData(state,'Sale Report',businessDate(),businessDate()).rows.reduce((n,r)=>n+r.qty,0)}</b></span><span>Today expenses <b>{money(metrics.expenses)}</b></span><span>Money transactions <b>{state.movements.filter(m=>!m.opening).length}</b></span></div><div className="dashboard-bottom"><section className="panel activity-panel"><div className="panel-heading"><div><h2>Today’s cash activity</h2><p>A clear trail of every receipt and payment.</p></div><button className="text-button" onClick={() => changePage(MONEY_REPORT)}>View money report <ArrowRight size={15} /></button></div><DataTable data={reportData(state, 'Cashbook Report', businessDate(), businessDate(), {
                 account: 'Cash'
-              })} compact keys={['time', 'title', 'cashIn', 'cashOut', 'running']} limit={5} /><div className="panel-foot"><ShieldCheck size={14} /> Every payment is linked to its original transaction.</div></section><section className="panel balance-panel"><div className="panel-heading"><div><h2>Keep an eye on</h2><p>Balances & phones to follow up.</p></div><Clock3 size={19} /></div><button className="follow-row" onClick={() => openModule('money')}><span className="follow-icon green"><ArrowDownLeft size={20} /></span><span><small>Money to collect</small><strong>{money(metrics.receivable)}</strong></span><ChevronRight size={17} /></button><button className="follow-row" onClick={() => openModule('money')}><span className="follow-icon rose"><ArrowUpRight size={20} /></span><span><small>Money to pay</small><strong>{money(metrics.payable)}</strong></span><ChevronRight size={17} /></button><button className="follow-row" onClick={() => changePage('Pending Report')}><span className="follow-icon blue"><Smartphone size={20} /></span><span><small>Phones with shopkeepers</small><strong>{metrics.pending} <em>pending</em></strong></span><ChevronRight size={17} /></button></section></div>
+              })} compact keys={['time', 'title', 'cashIn', 'cashOut', 'running']} limit={5} /><div className="panel-foot"><ShieldCheck size={14} /> Every payment is linked to its original transaction.</div></section><section className="panel balance-panel"><div className="panel-heading"><div><h2>Keep an eye on</h2><p>Balances & phones to follow up.</p></div><Clock3 size={19} /></div><button className="follow-row" onClick={() => openModule('money',{direction:'IN'})}><span className="follow-icon green"><ArrowDownLeft size={20} /></span><span><small>Money to collect</small><strong>{money(metrics.receivable)}</strong></span><ChevronRight size={17} /></button><button className="follow-row" onClick={() => openModule('money',{direction:'OUT'})}><span className="follow-icon rose"><ArrowUpRight size={20} /></span><span><small>Money to pay</small><strong>{money(metrics.payable)}</strong></span><ChevronRight size={17} /></button><button className="follow-row" onClick={() => changePage('Pending Report')}><span className="follow-icon blue"><Smartphone size={20} /></span><span><small>Phones with shopkeepers</small><strong>{metrics.pending} <em>pending</em></strong></span><ChevronRight size={17} /></button></section></div>
  <div className="accounting-note"><ShieldCheck size={17} /><span><strong>One entry. Everything connected.</strong> Stock cost is an asset. Cash is actual money. Profit is calculated separately.</span><Lock size={14} /></div>
  </> : page === 'Opening balances' ? <OpeningBalances state={state} refresh={refresh} notify={notify} onHistory={id=>setHistory({type:"event",id})}/> : page === 'Settings' ? <SettingsPage demo={demo} state={state} install={install} notify={notify} refresh={refresh} /> : page === 'Backup & Restore' ? <BackupPage state={state} demo={demo} setState={setState} notify={notify} refresh={refresh} /> : <>
  <div className="page-heading"><div><div className="eyebrow">BUSINESS RECORDS</div><h1>{page}</h1><p>{page === 'Daily Report' ? 'One detailed worksheet. The full picture of your business day.' : 'Detailed, traceable records — connected to the original transaction.'}</p></div><div className="button-group"><button className="secondary" disabled={loading} onClick={() => exportNow('xlsx')}><FileSpreadsheet size={17} /> Excel</button><button className="secondary" disabled={loading} onClick={() => exportNow('pdf')}><FileText size={17} /> PDF</button></div></div>
@@ -594,14 +598,14 @@ function App() {
                 })} /></Field><button className="primary" onClick={() => openModule('cashbook')}><Plus size={17} /> Money movement</button></div><div className="account-balances">{ACCOUNTS.map(a => <div key={a}><small>{a}</small><strong>{money(sum(state.movements.filter(m => m.account === a && state.events.find(e => e.id === m.event_id)?.business_date <= to), m => m.amount))}</strong><button className="text-button" onClick={()=>setModal({key:'wallet_adjust',prefill:{account:a}})}>Correct balance</button></div>)}</div></>}
  {page === 'Purchase Report' && !demo && !state.launch?.purchase_payment_available && <div className="inline-note">To add a missed payment to an existing purchase, apply the one-time <a href="/PURCHASE-PAYMENTS.md" target="_blank" rel="noreferrer">purchase payment update</a>. Existing stock and purchase reports remain available.</div>}
  {['Stock Report','Used Stock Report'].includes(page) && !demo && !state.launch?.stock_edit_available && <div className="warning-banner"><AlertCircle size={18}/><span>Stock editing has not been confirmed by the cloud. If SQL showed Success, check again.</span><button onClick={()=>setStockEditSetup({imei:null,group:false})}>Check editing setup</button></div>}
- {page === 'Balance Report' && <div className="tabs">{['All', 'RECEIVABLE', 'PAYABLE', 'OVERDUE', 'SETTLED'].map(v => <button className={(opts.balance || 'All') === v ? 'selected' : ''} key={v} onClick={() => setOpts({
+ {['Balance Report','Outstanding Report'].includes(page) && <div className="tabs">{['All', 'RECEIVABLE', 'PAYABLE', 'OVERDUE', 'SETTLED'].map(v => <button className={(opts.balance || 'All') === v ? 'selected' : ''} key={v} onClick={() => setOpts({
               ...opts,
               balance: v,
               open: true
             })}>{v}</button>)}<button onClick={() => openModule('balance')}><Plus size={15} /> New balance</button></div>}
  {page===MONEY_REPORT?<MoneyReport report={report} actions={basicReportActions}/>:page === 'Daily Report' ? <DailyReport report={report} from={from} to={to} state={state} demo={demo} setState={setState} refresh={refresh} notify={notify} closeDay={closeDay} beforeClose={checkOnlineClean} rowActions={basicReportActions} /> : (page==='Stock Report'||page==='Used Stock Report'&&opts.current) && !folder ? <><div className="section-title"><div><h2>{opts.current ? 'Available model folders' : 'Models added during period'}</h2><p>Brand → Model → Storage → Individual IMEIs</p></div><strong>{report.rows.length} phones · {money(sum(report.rows, h => h.cost))}</strong></div><div className="model-grid">{groupPhones(report.rows).map(g => <button className="model-card" key={g.key} onClick={() => setFolder(g.key)}><div className="model-brand"><span><Folder size={24} /></span><span>{g.brand}</span><ChevronRight size={18} /></div><h2>{g.model}</h2><div className="variant-list">{Object.entries(g.variants).map(([storage, qty]) => <div key={storage}><span>{storage}</span><strong>{qty} pieces</strong></div>)}</div><div className="model-total"><span>{g.rows.length} phones</span><strong>{money(g.value)}</strong></div></button>)}</div><div className="brand-subtotals">{[...new Set(report.rows.map(h => h.brand))].map(b => <span key={b}><b>{b}</b> {report.rows.filter(h => h.brand === b).length} pcs · {money(sum(report.rows.filter(h => h.brand === b), h => h.cost))}</span>)}</div>{!report.rows.length && <Empty />}</> : <><section className="panel report-panel">{folder && <button className="text-button back-link" onClick={() => setFolder(null)}><ChevronLeft size={16} /> All models</button>}<div className={'panel-heading'+(folder?' stock-folder-heading':'')}><div><h2>{folder ? folder.replace('|', ' ') : report.title}</h2><p>{visibleReport.rows.length} records · Full detail available in exports</p></div>{page === 'Purchase Report' && <div className="button-group"><button className="secondary" onClick={() => openModule('item_purchase')}><Plus size={17}/> Other resale inventory</button><button className="primary" onClick={() => openModule('stock')}><Plus size={17} /> Receive stock</button></div>}</div><DataTable key={[page,from,to,folder,JSON.stringify(opts)].join(':')} data={visibleReport} onRow={r => {
-                if (['Stock Report','Used Stock Report'].includes(page) && ['AVAILABLE','PENDING'].includes(state.handsets.find(h=>h.imei===r.imei)?.status)) {openStockEdit(r.imei);return;}
-                if (page === 'Balance Report') setHistory({
+                if (['Stock Report','Used Stock Report'].includes(page) && ['AVAILABLE','PENDING','SOLD'].includes(state.handsets.find(h=>h.imei===r.imei)?.status)) {openStockEdit(r.imei);return;}
+                if (['Balance Report','Outstanding Report'].includes(page)) setHistory({
                   type: 'party',
                   row: r
                 });else if (r.imei) setHistory({
@@ -611,7 +615,7 @@ function App() {
                   type: 'event',
                   id: r.id
                 });
-              }} actions={r=><div className="report-actions"><ReportEntryActions state={state} row={r} demo={demo} loading={loading} onEdit={()=>openReportCorrection(r,'edit')} onRemove={()=>openReportCorrection(r,'remove')} onHistory={()=>showReportHistory(r)}/>{(page === 'Balance Report' ? r => <button className="table-action" disabled={r.outstanding <= 0} onClick={e => {
+              }} actions={r=><div className="report-actions"><ReportEntryActions state={state} row={r} demo={demo} loading={loading} onEdit={()=>openReportCorrection(r,'edit')} onRemove={()=>openReportCorrection(r,'remove')} onHistory={()=>showReportHistory(r)}/>{(['Balance Report','Outstanding Report'].includes(page) ? r => <button className="table-action" disabled={r.outstanding <= 0} onClick={e => {
                 e.stopPropagation();
                 openModule('settle', r);
               }}>Receive / pay</button> : page === 'Pending Report' ? r => r.status === 'PENDING' ? <div className="button-group"><button className="table-action" onClick={e => {
@@ -645,7 +649,7 @@ function App() {
                 }}>Record payment</button> : null )?.(r)}</div>} /></section>{page === 'Sale Report' && <div className="inline-note">Gross profit uses each sold IMEI’s actual purchase cost. Returns appear as negative rows on their reversal date and reconcile with the Cashbook and Profit & Loss.</div>}</>}
  </>}
  <footer><span>PATNI MOBILE ZONE <b>•</b> Built for your business.</span><span><ShieldCheck size={13} />{demo ? 'Sample data · Not a live business ledger' : updated ? 'Last cloud refresh ' + clock(updated) : sync}</span></footer></main></div>
- {modal?.key==='money'?<MoneyEntry state={state} submit={submit} onClose={()=>setModal(null)} notify={notify} demo={demo} initial={modal.form} prefill={modal.prefill} unconfirmed={unconfirmed}/>:modal?.key==='entry_correction' ? <EntryCorrection prefill={modal.prefill} initial={modal.form} state={state} submit={submit} notify={notify} unconfirmed={unconfirmed} onClose={()=>setModal(null)}/> : modal?.key==='wallet_adjust' ? <WalletCorrection prefill={modal.prefill} initial={modal.form} state={state} submit={submit} notify={notify} unconfirmed={unconfirmed} onClose={()=>setModal(null)}/> : modal?.key==='stock_edit' ? <StockEditor key={modal.instanceKey || modal.key} prefill={modal.prefill} initial={modal.form} state={state} submit={submit} notify={notify} unconfirmed={unconfirmed} onClose={()=>setModal(null)} onSaved={()=>{setModal(null);setFolder(null)}}/> : modal && <TransactionModal key={modal.instanceKey || modal.key} module={modal.key} initial={modal.form} prefill={modal.prefill} state={state} lastModel={lastModel} demo={demo} onClose={() => setModal(null)} notify={notify} submit={submit} onModel={p=>{setLastModel(p);if(scope)deviceRecord('last-model:'+scope,()=>p).catch(e=>notify('Model selection could not be retained: '+e.message,'error'))}} offlineEntry={!online||workingOffline||queue.length>0} unconfirmed={unconfirmed} />}
+ {modal?.key==='money'?<MoneyEntry state={state} submit={submit} onClose={()=>setModal(null)} notify={notify} demo={demo} initial={modal.form} prefill={modal.prefill} unconfirmed={unconfirmed}/>:modal?.key==='entry_correction' ? <EntryCorrection prefill={modal.prefill} initial={modal.form} state={state} submit={submit} notify={notify} unconfirmed={unconfirmed} onClose={()=>setModal(null)}/> : modal?.key==='wallet_adjust' ? <WalletCorrection prefill={modal.prefill} initial={modal.form} state={state} submit={submit} notify={notify} unconfirmed={unconfirmed} onClose={()=>setModal(null)}/> : modal?.key==='stock_edit' ? <StockEditor key={modal.instanceKey || modal.key} prefill={modal.prefill} initial={modal.form} state={state} submit={submit} notify={notify} unconfirmed={unconfirmed} onClose={()=>setModal(null)} onSaved={()=>{setModal(null);setFolder(null)}}/> : modal && <TransactionModal key={modal.instanceKey || modal.key} module={modal.key} initial={modal.form} prefill={modal.prefill} state={state} lastModel={lastModel} demo={demo} onClose={() => setModal(null)} notify={notify} submit={submit} onModel={p=>{const model={...p,ledger_epoch:state.launch?.ledger_epoch||null};setLastModel(model);if(scope)deviceRecord('last-model:'+scope,()=>model).catch(e=>notify('Model selection could not be retained: '+e.message,'error'))}} offlineEntry={!online||workingOffline||queue.length>0} unconfirmed={unconfirmed} />}
  {stockEditSetup && <StockEditSetup onClose={()=>setStockEditSetup(null)} onCheck={async()=>{if(stockEditSetup.imei)return openStockEdit(stockEditSetup.imei,stockEditSetup.group,true);const latest=await refresh();if(latest.launch?.stock_edit_available){setStockEditSetup(null);notify('Stock editing is enabled. Click a phone or Edit piece.');return true;}return false;}}/>}
  {history && <HistoryModal info={history} state={state} close={() => setHistory(null)} submit={submit} notify={notify} />}
  {notice && <div className={'toast ' + notice.type}>{notice.type === 'error' ? <AlertCircle size={20} /> : <CheckCircle2 size={20} />}<span>{notice.message}</span><button aria-label="Dismiss notification" onClick={() => setNotice(null)}><X size={16} /></button></div>}
@@ -882,6 +886,7 @@ function TransactionModal({
         });
         return;
       }
+      if(reviewOnly)throw Error('IMEI lookup is disabled during read-only review.');
       const {
         data,
         error
@@ -1237,10 +1242,10 @@ function HistoryModal({
   submit,
   notify
 }) {
-  const events = info.type === 'party' ? state.events.filter(e => e.id === info.row.id || e.payload.balance_id === info.row.id) : info.type === 'imei' ? state.events.filter(e => e.payload.imei === info.imei || e.payload.targets?.some(h=>h.imei===info.imei) || state.stock_edits?.some(a=>a.event_id===e.id&&a.imei===info.imei) || state.events.find(x => x.id === e.payload.event_id)?.payload.imei === info.imei) : state.events.filter(e => e.id === info.id || e.payload.event_id===info.id || e.payload.correction_of===info.id || e.payload.correction_group===info.id || e.id===state.events.find(x=>x.id===info.id)?.payload.correction_of || e.id===state.events.find(x=>x.id===info.id)?.payload.correction_group);
+  const events = info.type==='audit'?state.events.filter(e=>['amend','remove','imei_correction','stock_edit','stock_cost_adjustment'].includes(e.kind)):info.type === 'party' ? state.events.filter(e => e.id === info.row.id || e.payload.balance_id === info.row.id || e.payload.allocations?.some(a=>a.balance_id===info.row.id)) : info.type === 'imei' ? state.events.filter(e => e.payload.imei === info.imei || e.payload.new_imei === info.imei || e.payload.targets?.some(h=>h.imei===info.imei) || state.stock_edits?.some(a=>a.event_id===e.id&&a.imei===info.imei) || state.events.find(x => x.id === e.payload.event_id)?.payload.imei === info.imei) : state.events.filter(e => e.id === info.id || e.payload.event_id===info.id || e.payload.correction_of===info.id || e.payload.correction_group===info.id || e.id===state.events.find(x=>x.id===info.id)?.payload.correction_of || e.id===state.events.find(x=>x.id===info.id)?.payload.correction_group);
   const [reason, setReason] = useState(''),
     [saving, setSaving] = useState(false);
-  return <div className="modal-backdrop"><section className="modal history-modal" role="dialog" aria-modal="true" aria-label="Transaction history"><div className="modal-heading"><div><span className="eyebrow">PERMANENT AUDIT TRAIL</span><h2>{info.type === 'party' ? info.row.party + ' · ' + info.row.title : info.type === 'imei' ? 'IMEI ' + info.imei : 'Transaction detail'}</h2></div><button className="icon-button" onClick={close} aria-label="Close history"><X /></button></div><div className="modal-body"><DataTable data={{
+  return <div className="modal-backdrop"><section className="modal history-modal" role="dialog" aria-modal="true" aria-label="Transaction history"><div className="modal-heading"><div><span className="eyebrow">PERMANENT AUDIT TRAIL</span><h2>{info.type==='audit'?'Administrator audit history':info.type === 'party' ? info.row.party + ' · ' + info.row.title : info.type === 'imei' ? 'IMEI ' + info.imei : 'Transaction detail'}</h2></div><button className="icon-button" onClick={close} aria-label="Close history"><X /></button></div><div className="modal-body"><DataTable data={{
           title: 'History',
           columns: [col('business_date', 'Business date'), col('time', 'Time'), col('kind', 'Event'), col('title', 'Description'), col('amount', 'Value', 'money'), col('id', 'Transaction ID')],
           rows: events.map(e => ({
@@ -1250,7 +1255,7 @@ function HistoryModal({
             amount: e.payload.amount || e.payload.cost || 0,
             title:e.payload.title||e.payload.reason||e.payload.correction_reason||e.kind
           }))
-        }} /><div className="stock-edit-history">{(state.stock_edits||[]).filter(a=>events.some(e=>e.id===a.event_id)&&(info.type!=='imei'||a.imei===info.imei)).map(a=><div className="inline-note" key={a.event_id+a.imei}><b>{a.imei} · {a.reason}</b><p>{a.before_values.brand} {a.before_values.model} {a.before_values.storage} → {a.after_values.brand} {a.after_values.model} {a.after_values.storage}</p><p>Purchase cost: {money(a.before_values.cost)} → {money(a.after_values.cost)} · Selling rate: {a.before_values.asking_price?money(a.before_values.asking_price):'—'} → {a.after_values.asking_price?money(a.after_values.asking_price):'—'}</p></div>)}</div><div className="inline-note">Financial history is never silently deleted. Reverse incorrect transactions, then enter the correction. A reversal refunds payments and reverses the original accounting.</div><Field label="Reason for reversal"><input value={reason} onChange={e => setReason(e.target.value)} placeholder="At least 5 characters" /></Field>{events.filter(e => !e.reversed_by && !['reverse', 'pending', 'restock', 'amend', 'remove'].includes(e.kind)).map(e => <div className="reversal-row" key={e.id}><span>{e.kind.toUpperCase()} · {e.payload.title || e.payload.imei} · {money(e.payload.amount || e.payload.cost)}</span><button className="secondary danger" disabled={saving} onClick={async () => {
+        }} /><div className="stock-edit-history">{(state.stock_edits||[]).filter(a=>events.some(e=>e.id===a.event_id)&&(info.type!=='imei'||a.imei===info.imei)).map(a=><div className="inline-note" key={a.event_id+a.imei}><b>{a.imei} · {a.reason}</b><p>{a.before_values.brand} {a.before_values.model} {a.before_values.storage} → {a.after_values.brand} {a.after_values.model} {a.after_values.storage}</p><p>Purchase cost: {money(a.before_values.cost)} → {money(a.after_values.cost)} · Selling rate: {a.before_values.asking_price?money(a.before_values.asking_price):'—'} → {a.after_values.asking_price?money(a.after_values.asking_price):'—'}</p></div>)}</div>{events.filter(e=>['amend','remove','imei_correction'].includes(e.kind)).map(e=><details className="inline-note" key={'audit-'+e.id}><summary>{e.kind==='imei_correction'?e.payload.imei+' → '+e.payload.new_imei:e.kind.toUpperCase()} · {e.payload.reason} · Recorded {e.recorded_at||e.occurred_at}</summary><pre style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{JSON.stringify(e.payload,null,2)}</pre></details>)}<div className="inline-note">Use Edit/Delete for an incorrect entry on its original business day. Reverse / return is for a real refund or returned transaction on the current business day.</div><Field label="Reason for reversal"><input value={reason} onChange={e => setReason(e.target.value)} placeholder="At least 5 characters" /></Field>{events.filter(e => !e.reversed_by && info.type!=='audit'&&!['reverse', 'pending', 'restock', 'amend', 'remove','imei_correction','stock_cost_adjustment'].includes(e.kind)).map(e => <div className="reversal-row" key={e.id}><span>{e.kind.toUpperCase()} · {e.payload.title || e.payload.imei} · {money(e.payload.amount || e.payload.cost)}</span><button className="secondary danger" disabled={saving} onClick={async () => {
             if (reason.trim().length < 5) {
               notify('Enter a clear reversal reason.', 'error');
               return;

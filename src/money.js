@@ -1,4 +1,4 @@
-import {clock,sum,effectiveMovements} from './engine.js';
+import {businessDate,clock,sum,effectiveMovements} from './engine.js';
 export const MONEY_REPORT='Money In / Money Out Report';
 export const MONEY_REASONS={IN:['Loan Recovery','Advance Recovery','Customer Payment','Advance Received','Loan Received','Other Receipt'],OUT:['Advance Given','Loan Given','Supplier Advance','Supplier Payment','Loan Repayment','Other Payment']};
 export const linkedReason=r=>['Loan Recovery','Advance Recovery','Customer Payment','Supplier Payment','Loan Repayment'].includes(r);
@@ -32,7 +32,20 @@ export function moneyReport(state,from='',to='9999-12-31',opts={}){
  return {title:MONEY_REPORT,columns,rows,moneyTables:[{title:'Money In',columns,rows:incoming},{title:'Money Out',columns,rows:outgoing}],totals:{incoming:sum(incoming,r=>r.amount),outgoing:sum(outgoing,r=>r.amount),incomingCount:new Set(incoming.map(r=>r.id)).size,outgoingCount:new Set(outgoing.map(r=>r.id)).size}};
 }
 export function moneyPayload(form,state){
- const amount=Number(form.amount);if(!Number.isFinite(amount)||amount<=0||Math.abs(Math.round(amount*100)-amount*100)>0.00001)throw Error('Enter a positive amount with at most two decimals.');
+ const amount=Number(form.amount);
+ if(form.direction==='OUTSTANDING'){
+  if(!Number.isFinite(amount)||amount<=0||Math.abs(Math.round(amount*100)-amount*100)>0.00001)throw Error('Enter a positive amount with at most two decimals.');
+  if(!form.party.trim()||!OUTSTANDING_REASONS[form.outstanding_direction]?.includes(form.reason))throw Error('Choose a person and outstanding reason.');
+  if(form.related_id)throw Error('This balance already exists. Select Money In or Money Out to settle the existing record.');
+  if(form.related_imei&&state.obligations.some(o=>remaining(o)>0&&o.direction===form.outstanding_direction&&state.events.find(e=>e.id===o.id)?.payload.imei===form.related_imei||remaining(o)>0&&o.direction===form.outstanding_direction&&state.events.find(e=>e.id===o.id)?.payload.related_imei===form.related_imei))throw Error('This mobile already has an outstanding record. Settle the existing record instead.');
+  return {kind:'balance',direction:form.outstanding_direction,move_money:false,amount,party:form.party.trim(),title:form.reason,notes:form.notes,due_date:form.due_date||null,related_imei:form.related_imei||null,business_date:form.date,date_confirmed:form.confirmed,payments:[]};
+ }
+ if(linkedReason(form.reason)&&form.selected_ids?.length){
+  const rows=outstandingRows(state,form.party,form.direction==='IN'?'RECEIVABLE':'PAYABLE').filter(o=>o.party.trim().toLowerCase()===form.party.trim().toLowerCase());
+  const allocations=allocatePayment(rows,form.selected_ids,amount);
+  return {kind:'settle_batch',direction:form.direction,amount,allocations,party:form.party.trim(),title:form.reason,money_reason:form.reason,notes:form.notes,entry_time:form.time,business_date:form.date,date_confirmed:form.confirmed,payments:[{account:form.account,amount}]};
+ }
+ if(!Number.isFinite(amount)||amount<=0||Math.abs(Math.round(amount*100)-amount*100)>0.00001)throw Error('Enter a positive amount with at most two decimals.');
  if(!form.party.trim())throw Error('Enter the person or supplier name.');
  if(!MONEY_REASONS[form.direction]?.includes(form.reason))throw Error('Choose a reason for this direction.');
  const base={amount,party:form.party.trim(),title:form.reason,money_reason:form.reason,notes:form.notes,business_date:form.date,date_confirmed:form.confirmed,entry_time:form.time,payments:[{account:form.account,amount}]};
@@ -43,4 +56,21 @@ export function moneyPayload(form,state){
  }
  if(['Advance Given','Loan Given','Supplier Advance','Advance Received','Loan Received'].includes(form.reason))return {...base,kind:'balance',direction:form.direction==='OUT'?'RECEIVABLE':'PAYABLE',move_money:true,...(form.reason==='Supplier Advance'?{purpose:'supplier_advance'}:{})};
  return {...base,kind:'money',direction:form.direction};
+}
+
+export const OUTSTANDING_REASONS={RECEIVABLE:['Mobile Sale Balance','Other Product','Previous Udhar','Other Receivable'],PAYABLE:['Supplier Balance','Other Product','Previous Udhar','Other Payable']};
+export const remaining=o=>Math.round((Number(o.amount)-Number(o.settled))*100)/100;
+export function outstandingRows(state,party='',direction){
+ const events=new Map(state.events.map(e=>[e.id,e])),phones=new Map(state.handsets.map(h=>[h.acquired_event,h]));
+ return state.obligations.filter(o=>!events.get(o.id)?.reversed_by&&(!direction||o.direction===direction)&&(!party||o.party.toLowerCase().includes(party.toLowerCase()))).map(o=>{
+  const e=events.get(o.id),h=phones.get(o.id)||state.handsets.find(h=>h.imei===e?.payload.imei),left=remaining(o);
+  return {...o,remaining:left,imei:h?.imei||e?.payload.related_imei||e?.payload.imei||'',model:h?[h.brand,h.model].join(' '):o.title,date:e?.business_date,cost:Number(e?.payload.cost||e?.payload.amount||o.amount),status:left<=0?'Settled':o.due_date&&o.due_date<businessDate()?'Overdue':Number(o.settled)>0?'Partially Paid':'Pending'};
+ });
+}
+export function allocatePayment(rows,ids,amount){
+ let cents=Math.round(Number(amount)*100);const allocations=[];
+ if(!Number.isFinite(cents)||cents<=0)throw Error('Enter an actual payment amount.');
+ for(const o of rows.filter(o=>ids.includes(o.id))){const n=Math.min(cents,Math.round(remaining(o)*100));if(n>0){allocations.push({balance_id:o.id,amount:n/100});cents-=n;}}
+ if(cents)throw Error('Payment exceeds the remaining selected balances.');
+ return allocations;
 }

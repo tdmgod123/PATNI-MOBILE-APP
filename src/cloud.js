@@ -13,7 +13,9 @@ export const supabase = configured ? createClient(import.meta.env.VITE_SUPABASE_
 }) : null;
 export const projectKey = safeSupabaseUrl(import.meta.env.VITE_SUPABASE_URL) ? new URL(import.meta.env.VITE_SUPABASE_URL).hostname : "unconfigured";
 export function rememberedSession(){try{const token=JSON.parse(localStorage.getItem("sb-"+projectKey.split(".")[0]+"-auth-token")||"null");return token?.user?.id&&token?.access_token?token:null}catch{return null}}
+export const reviewOnly=import.meta.env.VITE_REVIEW_ONLY==='true';
 export async function rpc(name, args = {}, {timeoutMs=15000} = {}) {
+  if(reviewOnly&&!['snapshot','is_owner'].includes(name))throw Object.assign(Error('Read-only review: live records are unchanged. Owner approval and database checks are required before testing writes.'),{code:'READ_ONLY'});
   if (!supabase) throw Error('The cloud database has not been configured. Transaction not saved.');
   const controller=new AbortController();let timer;
   // Bound slow requests even while the SDK is waiting for an auth token refresh.

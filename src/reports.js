@@ -1,8 +1,8 @@
-import { clock, sum, money, getMetrics, businessDate, effectiveMovements } from './engine.js';
+import { clock, sum, money, getMetrics, businessDate, effectiveMovements, allocatedAmount } from './engine.js';
 import {normalizeStorage} from './storage.js';
 import {MONEY_REPORT,moneyReport} from './money.js';
 import {editValues} from './stock-edits.js';
-export const REPORTS = ['Daily Report', 'Stock Report', 'Sale Report', 'Used Stock Report', 'Pending Report', 'Expense Report', MONEY_REPORT];
+export const REPORTS = ['Daily Report', 'Stock Report', 'Sale Report', 'Used Stock Report', 'Pending Report', 'Expense Report', MONEY_REPORT, 'Outstanding Report'];
 export const col = (key, label, type = 'text') => ({
   key,
   label,
@@ -69,6 +69,7 @@ export function reportData(s, name, from = '', to = '9999-12-31', opts = {}) {
     if(report.sections)return {...report,sections:report.sections.map(t=>({...t,rows:t.rows.filter(keep)})),cashbook:{...report.cashbook,rows:report.cashbook.rows.filter(keep)}};
     return {...report,rows:report.rows.filter(keep)};
   }
+  if(name==='Outstanding Report')return reportData(s,'Balance Report',from,to,{...opts,open:true});
   if(name===MONEY_REPORT)return moneyReport(s,from,to,opts);
   if (to === '9999-12-31') to = businessDate();
   const all = s.events.filter(e => e.business_date <= to),
@@ -99,9 +100,9 @@ export function reportData(s, name, from = '', to = '9999-12-31', opts = {}) {
         time: clock(e.occurred_at),
         id: e.id,
         ...Object.fromEntries(['brand', 'model', 'storage', 'stock_type'].map(k => [k, h[k]])),
-        cost: sign * sum(s.journal.filter(j=>j.event_id===source.id && j.account==='Cost of goods sold'),j=>j.amount),
+        cost: sign * sum(s.journal.filter(j=>(j.event_id===source.id||all.some(e=>e.id===j.event_id&&e.kind==='stock_cost_adjustment'&&e.payload.sale_id===source.id)) && j.account==='Cost of goods sold'),j=>j.amount),
         sale: sign * +source.payload.amount,
-        profit: sign * (+source.payload.amount - sum(s.journal.filter(j=>j.event_id===source.id && j.account==='Cost of goods sold'),j=>j.amount)),
+        profit: sign * (+source.payload.amount - sum(s.journal.filter(j=>(j.event_id===source.id||all.some(e=>e.id===j.event_id&&e.kind==='stock_cost_adjustment'&&e.payload.sale_id===source.id)) && j.account==='Cost of goods sold'),j=>j.amount)),
         qty: sign,
         method: reversal ? 'RETURN / REVERSAL' : (source.payload.payments || []).map(p => p.account + ' ' + money(p.amount)).join(' + ') || 'Credit / Udhaar'
       };
@@ -113,7 +114,7 @@ export function reportData(s, name, from = '', to = '9999-12-31', opts = {}) {
       const reversal = e.kind === 'reverse',
         source = reversal ? event(e.payload.event_id) : e,
         sign = reversal ? -1 : 1;
-      const paid = sum(source.payload.payments || [], p => p.amount) + sum(all.filter(x => x.kind === 'settle' && x.payload.balance_id === source.id && !reversed(x)), x => sum(x.payload.payments, p => p.amount));
+      const paid = sum(source.payload.payments || [], p => p.amount) + sum(all.filter(x => allocatedAmount(s,x,source.id)>0 && !reversed(x)), x => allocatedAmount(s,x,source.id));
       return {
         ...base(source),
         date: e.business_date,
@@ -133,7 +134,7 @@ export function reportData(s, name, from = '', to = '9999-12-31', opts = {}) {
         sign = reversal ? -1 : 1,
         handset=source.kind==='stock'?phone(source.payload.imei):null,
         purchaseCost=handset?.acquired_event===source.id?Number(handset.cost):+(source.payload.amount||source.payload.cost);
-      const cashPaid = sum(source.payload.payments || [], p => p.amount) + sum(all.filter(x => x.kind === 'settle' && x.payload.balance_id === source.id && !reversed(x)), x => sum(x.payload.payments, p => p.amount));
+      const cashPaid = sum(source.payload.payments || [], p => p.amount) + sum(all.filter(x => allocatedAmount(s,x,source.id)>0 && !reversed(x)), x => allocatedAmount(s,x,source.id));
       const advanceApplied=Number(source.payload.advance_amount||0),ownerPaid=source.payload.owner_funded?purchaseCost:0,paid=cashPaid+advanceApplied+ownerPaid;
       return {
         ...base(source),
@@ -156,7 +157,7 @@ export function reportData(s, name, from = '', to = '9999-12-31', opts = {}) {
       const o = s.obligations.find(o => o.id === e.id);
       if (!o) return [];
       const advanceUsed=sum(all.filter(x=>x.kind==='stock'&&x.payload.advance_id===e.id&&!reversed(x)),x=>x.payload.advance_amount);
-      const settled = advanceUsed+sum(all.filter(x => x.kind === 'settle' && x.payload.balance_id === e.id && !reversed(x)), x => sum(x.payload.payments, p => p.amount));
+      const settled = advanceUsed+sum(all.filter(x => allocatedAmount(s,x,e.id)>0 && !reversed(x)), x => allocatedAmount(s,x,e.id));
       const initialPaid=sum(e.payload.payments||[],p=>p.amount);
       const amount=e.kind==='stock' && e.payload.on_credit?Number(phone(e.payload.imei).cost)-initialPaid-Number(e.payload.advance_amount||0):Number(o.amount);
       if(amount===0 && e.kind==='stock' && Number(e.payload.cost)===initialPaid)return [];
@@ -167,7 +168,7 @@ export function reportData(s, name, from = '', to = '9999-12-31', opts = {}) {
         date: e.business_date,
         settled,
         outstanding,
-        status: outstanding <= 0 ? 'SETTLED' : o.due_date && o.due_date < to ? 'OVERDUE' : o.due_date === to ? 'DUE TODAY' : 'UPCOMING'
+        status: outstanding <= 0 ? 'SETTLED' : o.due_date && o.due_date < to ? 'OVERDUE' : settled>0?'PARTIALLY PAID':'PENDING'
       }] : [];
     }));
   }

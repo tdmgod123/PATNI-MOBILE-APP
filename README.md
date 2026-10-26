@@ -1,5 +1,7 @@
 # PATNI MOBILE ZONE
 
+Current release: [same-project Fresh Start guide](public/SAME-PROJECT-FRESH-START-ROMAN-URDU.md) and [deployment checklist](docs/MONEY-DEPLOYMENT.md). Use the existing Supabase/Netlify projects. Fresh Start is prepared only, requires a verified private backup and separate final owner approval, and is never run by the build.
+
 Chromebook-first retail inventory and accounting PWA, with a React frontend and transactional Supabase PostgreSQL backend.
 
 **Current access:** the existing public site uses the supplied Supabase project connection. Email-code login is now the default, with Google optional. Apply migration 003 and configure the email templates in [EMAIL-LOGIN.md](public/EMAIL-LOGIN.md). The verified owner can start shop setup without the former ten-item technical checklist; RLS, opening confirmation and accounting validation remain enforced. No unverified service has been marked passed.
@@ -86,4 +88,4 @@ Read [OFFLINE-AND-SECOND-EMAIL.md](public/OFFLINE-AND-SECOND-EMAIL.md). Migratio
 
 ## Available used stock and prepaid suppliers
 
-Used Stock Report defaults to available-only model folders; acquisition history remains a separate tab. Cashbook quantity is not an inventory grand total. Migration 010 links paid supplier advances to handset receipts, supports partial coverage, audited reversal and backup replay, and preserves all existing records. Read [CLOSING-STOCK-ADVANCES.md](public/CLOSING-STOCK-ADVANCES.md). The current complete non-destructive update includes 006–010; do not reapply older standalone wrappers afterward. IMEICheck still needs its exact provider contract and live verification.
+Used Stock Report defaults to available-only model folders; acquisition history remains a separate tab. Cashbook quantity is not an inventory grand total. Migration 010 links paid supplier advances to handset receipts, supports partial coverage, audited reversal and backup replay, and preserves all existing records. Read [CLOSING-STOCK-ADVANCES.md](public/CLOSING-STOCK-ADVANCES.md). The current complete non-destructive update includes 006–012; do not reapply older standalone wrappers afterward. IMEICheck still needs its exact provider contract and live verification.

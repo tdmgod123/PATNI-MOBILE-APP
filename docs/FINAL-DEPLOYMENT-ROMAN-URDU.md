@@ -1,3 +1,5 @@
+> Current instruction: isi Supabase project aur website ko use karna hai. Is purani handover note se pehle [current same-project guide](../public/SAME-PROJECT-FRESH-START-ROMAN-URDU.md) aur [release checklist](MONEY-DEPLOYMENT.md) follow karen. Purani reset approval ya old reset scripts ko current authorisation na samjhen.
+
 # Final GitHub aur Netlify delivery
 
 ## Kya complete hai

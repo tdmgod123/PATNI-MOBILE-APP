@@ -1,3 +1,5 @@
+> Fresh Start ke liye is purani note ki reset instructions superseded hain. [Current same-project procedure](SAME-PROJECT-FRESH-START-ROMAN-URDU.md) follow karen. Naya project nahi chahiye; backup verification aur nayi final approval ke baghair reset nahi chalega. Current maintenance downloads helpers install karte hain, reset nahi.
+
 # Owner-requested final update
 
 The owner explicitly authorized all real and test business entries to be reset **after backup**. No administrator credential is available to this workspace; packaging or deploying this code has not reset the live Supabase database.
