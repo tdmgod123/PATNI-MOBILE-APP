@@ -49,3 +49,26 @@
 @media(min-width:1800px){.money-tables{grid-template-columns:1fr 1fr}}
 @media(max-width:700px){.money-summary{grid-template-columns:1fr 1fr}.money-dashboard{min-width:0}.money-summary strong{font-size:21px}.money-entry .form-grid{grid-template-columns:1fr}}
 @media print{.sidebar,.topbar,.filterbar,.button-group,.modal-backdrop,.no-print,.no-print *,footer,.context-line,.report-actions,.no-print,.money-tables .no-print{display:none!important}.main-shell{margin:0!important}.money-tables{display:block}.money-tables .panel{break-inside:auto;margin-bottom:20px}.table-scroll{overflow:visible!important}.money-tables table{font-size:10px}}
+
+/* Optimized Daily Report 6-box responsive grid (no awkward horizontal page scroll) */
+.daily-worksheet .worksheet-scroll {
+  overflow-x: visible !important;
+}
+.daily-worksheet .worksheet {
+  display: grid !important;
+  grid-template-columns: repeat(auto-fit, minmax(460px, 1fr)) !important;
+  gap: 16px !important;
+  width: 100% !important;
+  min-width: 0 !important;
+}
+.daily-worksheet .worksheet-section {
+  min-width: 0 !important;
+  width: 100% !important;
+  border-radius: 12px;
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.06);
+}
+@media (max-width: 600px) {
+  .daily-worksheet .worksheet {
+    grid-template-columns: 1fr !important;
+  }
+}

@@ -511,16 +511,13 @@ function App() {
             try {
               const s = await refresh();
               if (s.events.some(e => e.id === unconfirmed.id)) return;
-              const msg = prompt('The cloud confirms this request is absent. Type DISCARD to abandon it.');
-              if (msg === 'DISCARD') {
-                await draft('delete');
-                setUnconfirmed(null);
-                notify('Uncommitted request discarded.');
-              }
+              await draft('delete');
+              setUnconfirmed(null);
+              notify('Uncommitted request discarded.');
             } catch (e) {
               notify(e.message, 'error');
             }
-          }}>Review discard</button></div>}
+          }}>Discard</button></div>}
  {reviewOnly&&<div className="warning-banner">Existing Supabase project · Read-only review. View records and reports; transaction writes and maintenance are disabled.</div>}
  {unclosed.length > 0 && <div className="warning-banner"><CalendarDays size={18} /><span>{unclosed.length} business day(s) have no saved closing. Review and save them, or configure automatic closing.</span><button onClick={() => {
             changePage('Daily Report');
@@ -701,10 +698,10 @@ function ReportWorksheet({sections,rowActions}){
     if(Math.abs(target.scrollLeft-next)>1)target.scrollLeft=next;
   };
   const jump=i=>{
-    const target=sheet.current?.children[i],container=viewport.current;
-    if(target&&container)container.scrollTo({left:container.scrollLeft+target.getBoundingClientRect().left-container.getBoundingClientRect().left-15});
+    const target=sheet.current?.children[i];
+    if(target)target.scrollIntoView({behavior:'smooth',block:'start'});
   };
-  return <div className="daily-worksheet"><div className="worksheet-tools"><div className="worksheet-navigation" aria-label="Daily report sections">{sections.map((section,i)=><button className="secondary" key={section.title} onClick={()=>jump(i)}>{String(i+1).padStart(2,'0')} · {DAILY_SECTION_NAMES[i]}</button>)}</div><div className="worksheet-scroll-controls"><button className="table-action" aria-label="Scroll worksheet left" onClick={()=>viewport.current?.scrollBy({left:-viewport.current.clientWidth*.8})}><ChevronLeft size={17}/>Left</button><span>Scroll across for every column · scroll down for more rows</span><button className="table-action" aria-label="Scroll worksheet right" onClick={()=>viewport.current?.scrollBy({left:viewport.current.clientWidth*.8})}>Right<ChevronRight size={17}/></button></div><div className="worksheet-top-scroll" ref={topScroll} tabIndex={0} role="region" aria-label="Daily worksheet horizontal scrollbar" onScroll={e=>sync(e.currentTarget,viewport.current)}><div style={{width,height:1}}/></div></div><div className="worksheet-scroll" ref={viewport} tabIndex={0} role="region" aria-label="Daily report six-section worksheet" onScroll={e=>sync(e.currentTarget,topScroll.current)}><div className="worksheet" ref={sheet}>{sections.map((section,i)=><section className="worksheet-section" key={section.title} aria-label={DAILY_SECTION_NAMES[i]}><div className="worksheet-heading"><span>{String(i+1).padStart(2,'0')}</span><h2>{DAILY_SECTION_NAMES[i]}</h2></div><DataTable data={section} actions={section.rows.some(r=>r.id||r.acquired_event)?rowActions:undefined}/></section>)}</div></div></div>;
+  return <div className="daily-worksheet"><div className="worksheet-tools"><div className="worksheet-navigation" aria-label="Daily report sections">{sections.map((section,i)=><button className="secondary" key={section.title} onClick={()=>jump(i)}>{String(i+1).padStart(2,'0')} · {DAILY_SECTION_NAMES[i]}</button>)}</div></div><div className="worksheet-scroll" ref={viewport} tabIndex={0} role="region" aria-label="Daily report six-section worksheet"><div className="worksheet" ref={sheet}>{sections.map((section,i)=><section className="worksheet-section" key={section.title} aria-label={DAILY_SECTION_NAMES[i]}><div className="worksheet-heading"><span>{String(i+1).padStart(2,'0')}</span><h2>{DAILY_SECTION_NAMES[i]}</h2></div><DataTable data={section} actions={section.rows.some(r=>r.id||r.acquired_event)?rowActions:undefined}/></section>)}</div></div></div>;
 }
 function DailyReport({
   report,
@@ -829,9 +826,8 @@ function TransactionModal({
     [payAccount, setPayAccount] = useState(initial?.payment_entry?.account||'Cash'),
     [payAmount, setPayAmount] = useState(initial?.payment_entry?.amount??''),
     [formStep,setFormStep]=useState(0),
-    [compactForm,setCompactForm]=useState(()=>window.matchMedia('(max-width:700px), (max-height:620px)').matches);
+    [compactForm]=useState(false);
   const formElement=useRef(null);
-  useEffect(()=>{const q=window.matchMedia('(max-width:700px), (max-height:620px)'),change=()=>setCompactForm(q.matches);q.addEventListener('change',change);return()=>q.removeEventListener('change',change)},[]);
   const nextStep=()=>{if(module==='sale'&&formStep===1){try{assertPaymentAdded(payAmount)}catch(error){setMessage({type:'error',text:error.message});return;}}const pane=formElement.current?.querySelector('[data-step="'+formStep+'"]');const invalid=[...(pane?.querySelectorAll('input,select,textarea')||[])].find(input=>!input.checkValidity());if(invalid){invalid.reportValidity();return;}setFormStep(x=>Math.min(2,x+1));};
   const scanner = useRef(null),
     saveLock = useRef(false),
@@ -1127,12 +1123,12 @@ function TransactionModal({
               }}><Plus size={17} /> Add</button><button type="button" className="text-button" onClick={() => {const payments=[{account:payAccount,amount:value}];pendingForm.current={...form,payments};set('payments',payments);setPayAmount('');setMessage(null)}} disabled={!(value > 0)}>Pay full</button></div>{form.payments.map((p, i) => <div className="payment-line" key={p.account}><span><CheckCircle2 size={15} />{p.account}</span><b>{money(p.amount)}</b><button className="icon-button" type="button" aria-label="Remove payment" onClick={() => set('payments', form.payments.filter((_, n) => n !== i))}><X size={15} /></button></div>)}<div className="payment-total"><span>New payment <b>{money(payTotal)}</b>{form.advance_id&&<> · Earlier advance <b>{money(form.advance_amount)}</b></>}</span>{module==='sale'&&<span>Money to Collect <b><output aria-label="Outstanding after sale">{money(unpaid)}</output></b></span>}</div>{module==='sale'&&hasPendingPayment(payAmount)&&<p role="alert" className="inline-note">Payment amount is not added yet. Click Add before confirming the sale.</p>}</section>}
  </div><div className="entry-pane entry-confirmation" data-step="2" hidden={compactForm&&formStep!==2}><div className="form-grid"><Field label="Business date"><input required type="date" value={form.business_date} onChange={e => {
                 set('business_date', e.target.value);
-                set('date_confirmed', false);
+                set('date_confirmed', true);
               }} /></Field></div>{(offlineEntry || closedHours() || form.business_date !== businessDate()) && <label className="checkbox date-confirm"><input type="checkbox" checked={form.date_confirmed} onChange={e => set('date_confirmed', e.target.checked)} /> I confirm this transaction belongs to {formatDate(form.business_date)}. Confirm the business date before posting or retaining this entry.</label>}
  {isPurchasePayment && <label className="checkbox purchase-payment-confirm"><input type="checkbox" checked={paymentConfirmed} onChange={e=>setPaymentConfirmed(e.target.checked)}/>I confirm this payment actually happened from the selected account(s). Stock is already recorded.</label>}
  {module === 'sale' && <label className="checkbox sale-confirm"><input type="checkbox" checked={saleConfirmed} onChange={e => setSaleConfirmed(e.target.checked)} /> Confirm sale of IMEI {form.imei || '…'} for {money(form.amount)}. Added payment {money(payTotal)} · Money to Collect {money(unpaid)}. This posts revenue and marks the handset sold.</label>}
 
- </div></div> {message && <div role="status" className={'form-message ' + message.type}><AlertCircle size={17} /><div>{message.text}{stock&&message.type==='error'&&<p><a href="/IMEI-SETUP.md" target="_blank" rel="noreferrer">Lookup setup & troubleshooting</a></p>}</div></div>}</div><div className="modal-footer"><span><ShieldCheck size={15} />{demo ? 'Sample entry · not cloud saved' : offlineEntry?'Device only · awaiting cloud sync':'Success appears after database commit'}</span><button type="button" className="secondary" disabled={saving} onClick={onClose}>Close</button>{compactForm&&formStep>0&&<button type="button" className="secondary" onClick={()=>setFormStep(x=>x-1)}>Back</button>}{compactForm&&formStep<2?<button key="next-step" type="button" className="primary" onClick={nextStep}>Next</button>:<button key="save-entry" className="primary" disabled={saving || !!unconfirmed} type="submit">{saving ? <Loader2 className="spin" size={17} /> : <Check size={17} />} {saving ? 'Confirming…' : offlineEntry ? (stock?'Queue handset':'Queue transaction') : stock ? 'Save handset' : module === 'sale' ? 'Confirm sale' : 'Save transaction'}</button>}</div></form></section></div>;
+ </div></div> {message && <div role="status" className={'form-message ' + message.type}><AlertCircle size={17} /><div>{message.text}{stock&&message.type==='error'&&<p><a href="/IMEI-SETUP.md" target="_blank" rel="noreferrer">Lookup setup & troubleshooting</a></p>}</div></div>}</div><div className="modal-footer"><span><ShieldCheck size={15} />{demo ? 'Sample entry · not cloud saved' : offlineEntry?'Device only · awaiting cloud sync':'Success appears after database commit'}</span><button type="button" className="secondary" disabled={saving} onClick={onClose}>Close</button>{compactForm&&formStep>0&&<button type="button" className="secondary" onClick={()=>setFormStep(x=>x-1)}>Back</button>}{compactForm&&formStep<2?<button key="next-step" type="button" className="primary" onClick={nextStep}>Next</button>:<button key="save-entry" className="primary" disabled={saving} type="submit">{saving ? <Loader2 className="spin" size={17} /> : <Check size={17} />} {saving ? 'Confirming…' : offlineEntry ? (stock?'Queue handset':'Queue transaction') : stock ? 'Save handset' : module === 'sale' ? 'Confirm sale' : 'Save transaction'}</button>}</div></form></section></div>;
 }
 function SettingsPage({
   demo,
